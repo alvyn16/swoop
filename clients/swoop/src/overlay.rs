@@ -434,6 +434,56 @@ where
 
 /// Show the companion until `hold` expires (forever when `None`) or a stop
 /// signal arrives. Destroys the surface and flushes before returning.
+/// Every global the compositor advertises, `(name, interface, version)`.
+/// The drive-mode prerequisite probe (`swoop globals virtual`) rides on
+/// this: whether `zwlr_virtual_pointer_manager_v1` is offered decides if a
+/// virtual-pointer backend is even possible here.
+pub fn list_globals() -> Result<Vec<(u32, String, u32)>, String> {
+    let conn = Connection::connect_to_env()
+        .map_err(|e| format!("cannot connect to the Wayland compositor ({e}): run inside Hyprland"))?;
+    let mut queue = conn.new_event_queue();
+    let qh = queue.handle();
+    let mut state = State::default();
+    let display = conn.display();
+    let _registry = display.get_registry(&qh, ());
+    queue
+        .roundtrip(&mut state)
+        .map_err(|e| format!("Wayland registry roundtrip: {e:?}"))?;
+    let mut globals = state.globals;
+    globals.sort_by(|a, b| a.1.cmp(&b.1));
+    Ok(globals)
+}
+
+/// `swoop globals [SUBSTR]`: list compositor globals, optionally filtered.
+pub fn main_globals(args: &[String]) -> i32 {
+    let filter: Option<&str> = match args {
+        [] => None,
+        [one] if !one.starts_with('-') => Some(one.as_str()),
+        [flag, ..] if flag == "--help" || flag == "-h" => {
+            eprintln!("usage: swoop globals [SUBSTR]");
+            return 2;
+        }
+        [other, ..] => {
+            eprintln!("unknown argument {other}\nusage: swoop globals [SUBSTR]");
+            return 2;
+        }
+    };
+    match list_globals() {
+        Ok(globals) => {
+            for (name, iface, version) in globals.iter().filter(|(_, i, _)| {
+                filter.is_none_or(|f| i.contains(f))
+            }) {
+                println!("{name}\t{iface} v{version}");
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            1
+        }
+    }
+}
+
 pub fn run(color: [u8; 3], hold: Option<Duration>) -> Result<(), String> {
     install_signals();
     let conn = Connection::connect_to_env()
@@ -860,6 +910,13 @@ pub fn main_overlay(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn globals_rejects_bad_arguments_without_connecting() {
+        assert_eq!(main_globals(&["--help".into()]), 2);
+        assert_eq!(main_globals(&["--wat".into()]), 2);
+        assert_eq!(main_globals(&["a".into(), "b".into()]), 2);
+    }
 
     #[test]
     fn colours_parse_with_or_without_the_hash() {

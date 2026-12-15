@@ -26,9 +26,13 @@ NAME` it acts in that one app, three ways:
   chooses the session mode (Esc cancels the launch). It is opt-in because
   an uninvited popover would grab the keyboard — the companion is the only
   surface shown unasked.
-- **Clicks by coordinate** are still refused: Hyprland exposes no pointer
-  dispatcher, and drive mode (which could use a virtual pointer) needs the
-  app's consent flow.
+- **Clicks by coordinate** are refused in background mode: Hyprland has no
+  pointer dispatcher to target a window with, and the virtual pointer it
+  does offer (`swoop globals virtual` shows it) drives the one visible
+  cursor — drive mode only, which needs a consent flow this headless
+  client does not have. Element presses (`press #N`) are the
+  background-safe click. Evidence and the drive-slice checklist are in
+  FORK.md.
 
 Stop is a socket, not a key grab: bind it in your Hyprland config.
 

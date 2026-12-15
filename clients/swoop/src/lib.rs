@@ -262,6 +262,11 @@ pub fn main() -> i32 {
     if args.first().map(String::as_str) == Some("overlay") {
         return overlay::main_overlay(&args[1..]);
     }
+    // `swoop globals [SUBSTR]`: compositor globals (drive-mode prerequisite
+    // probe: is a virtual pointer even offered here?).
+    if args.first().map(String::as_str) == Some("globals") {
+        return overlay::main_globals(&args[1..]);
+    }
     // `swoop popover [--hold-ms N]`: mode switcher; takes the keyboard while
     // summoned, gives focus back on dismiss.
     if args.first().map(String::as_str) == Some("popover") {

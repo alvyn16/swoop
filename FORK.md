@@ -96,7 +96,7 @@ run real local STT. Both additive, both upstreamable the same way.
 | 1 | Skeleton client: connect, capture, observe, dry-run only | real frames reach the brain, nothing posted — **done**, 10 tests, 24 ms/frame |
 | 2 | Capture polish: change-gated, multi-monitor, Private mode | Private mode per window + change-gating (heartbeat instead of re-sent JPEGs) — **done**; multi-monitor still open (one output on this machine) |
 | 3 | Act: shortcuts, text, stop key | `hl.dsp.send_shortcut` reaches the target window; shifted text types; one stop key kills a session — **done**, 42 tests, live end-to-end with a scripted brain |
-| 3b | Accessibility: AT-SPI element actions | `press #N`, `type #N` and `focus #N` act on the bound app's elements without pointer or focus — **done**, 46 tests, live end-to-end on a GTK4 window; coordinate clicks (drive mode) still refused |
+| 3b | Accessibility: AT-SPI element actions | `press #N`, `type #N` and `focus #N` act on the bound app's elements without pointer or focus — **done**, live end-to-end on a GTK4 window; coordinate clicks are drive-mode only (blocker recorded below) |
 | 4 | Overlay: companion + popover + mode switch | companion tracks the session; popover switches mode by keyboard, hands focus back, and chooses the session mode at launch — **started**: both proven live (57 tests); task field in the popover and summon-by-keybind still open |
 | 5 | Voice: PTT keybind, mic -> brain, local STT | "scroll down" by voice, no key on the model — **started**: one-shot voice + press/release split (`voice-start`/`voice-stop`, Hyprland bind pair) proven live (62 tests); a human-dictated live phrase (user speaks the keybind) still to be done by the user |
 | 6 | Safety pass + packaging | irreversible-action gate verified; installable — **both started**: packaging staging-proven (system install/AUR still open); safety gate re-verified live (confirm-deny + hard-deny, `verify-safety.sh`) |
@@ -367,9 +367,28 @@ run real local STT. Both additive, both upstreamable the same way.
   in `session_fake.rs`: deny reply on the wire, input backend untouched);
   the brain-side gate units are upstream's (`tests/test_gate_floor.py`,
   not runnable here without pytest).
-- **There is no pointer dispatcher.** `hl.dsp.cursor` is only
-  `{move, move_to_corner}`. A click needs a virtual pointer (which moves the
-  visible cursor, so never in background mode) or an AT-SPI element action.
+- **Coordinate clicks have no background-safe path (probed, evidenced).**
+  Three facts, all measured this session:
+  1. Hyprland offers no pointer dispatcher to target with: `hl.dsp.cursor`
+     is only `{move, move_to_corner}` — cursor warps, no buttons, and both
+     move the user's real cursor.
+  2. The compositor DOES advertise `zwlr_virtual_pointer_manager_v1 v2`
+     (live: `swoop globals virtual`, name 30; also virtual-keyboard v1), so
+     a virtual-pointer backend is *possible* — but its motion/button events
+     drive the seat's one visible cursor. That is drive mode by definition,
+     never background: it would fight the user's own pointing mid-session.
+  3. Drive mode is refused before connecting (`swoop --mode drive` exits 2:
+     "drive mode needs the app's consent flow, which this headless client
+     does not have" — core `runner::parse_args`; the session gate also
+     requires `drive_consent`, which no Rust client sets).
+  So the background-safe click is the AT-SPI element press (done, slice 3b),
+  and a drive slice needs, in order: a consent UX decision (flag? terminal
+  confirm? — safety-critical, the user's call), a core patch lifting the
+  refusal when consent is given (additive, deviation #4), a swoop
+  virtual-pointer backend (bind manager v2, `create_virtual_pointer_with_output`,
+  absolute motion in output points, BTN_* codes, Held/release_all wired to
+  the stop flag), and a visible-cursor verification (scratch GTK button
+  pressed at known coordinates with the user watching, focus restored after).
 - **No headless Hyprland here.** `WLR_BACKENDS=headless` reaches
   `CBackend::create() failed`, so input cannot be tested in a throwaway
   compositor; `clients/swoop/scripts/verify-input.sh` is the live check, and it
