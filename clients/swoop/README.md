@@ -23,7 +23,12 @@ NAME` it acts in that one app, three ways:
   mode switcher (1/2/3 or arrows, Enter confirms to stdout, Esc dismisses);
   it holds the keyboard while up and gives focus back on dismissal.
   `--summon-popover` wires it into launch: before connecting, the popover
-  chooses the session mode (Esc cancels the launch). It is opt-in because
+  chooses the session mode (Esc cancels the launch) and its Tab-editable
+  task field supplies the session text when no `--text` was given; with no
+  `--private`, it acts on the window focused at summon time. Bind it, e.g.
+  in Hyprland's Lua config:
+  `hl.bind("SUPER+SHIFT+P", hl.dsp.exec_cmd("swoop --summon-popover"))`
+  (add `--brain URL` for a non-default brain). Opt-in because
   an uninvited popover would grab the keyboard — the companion is the only
   surface shown unasked.
 - **Clicks by coordinate** are refused in background mode: Hyprland has no
@@ -91,6 +96,7 @@ clients/swoop/scripts/verify-overlay.sh  # companion surface: visible, no focus,
 clients/swoop/scripts/verify-overlay-session.sh  # companion tracks an acting session
 clients/swoop/scripts/verify-popover.sh  # mode switcher: keyboard, theme colours, focus back
 clients/swoop/scripts/verify-popover-session.sh  # popover chooses the mode at launch
+clients/swoop/scripts/verify-popover-keybind.sh  # bind summon + typed task field
 ```
 
 The client string in `session.create` is `freefall-linux/swoop-0.1`, not

@@ -576,6 +576,7 @@ mod tests {
 
     fn win(pid: u32, title: &str, at: [f64; 2], size: [f64; 2], xwayland: bool) -> hypr::Window {
         hypr::Window {
+            address: String::new(),
             at,
             size,
             pid,

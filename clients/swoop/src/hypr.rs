@@ -26,6 +26,8 @@ pub struct Monitor {
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct Window {
     #[serde(default)]
+    pub address: String,
+    #[serde(default)]
     pub pid: u32,
     #[serde(default)]
     pub class: String,

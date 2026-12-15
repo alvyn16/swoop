@@ -97,7 +97,7 @@ run real local STT. Both additive, both upstreamable the same way.
 | 2 | Capture polish: change-gated, multi-monitor, Private mode | Private mode per window + change-gating (heartbeat instead of re-sent JPEGs) — **done**; multi-monitor still open (one output on this machine) |
 | 3 | Act: shortcuts, text, stop key | `hl.dsp.send_shortcut` reaches the target window; shifted text types; one stop key kills a session — **done**, 42 tests, live end-to-end with a scripted brain |
 | 3b | Accessibility: AT-SPI element actions | `press #N`, `type #N` and `focus #N` act on the bound app's elements without pointer or focus — **done**, live end-to-end on a GTK4 window; coordinate clicks are drive-mode only (blocker recorded below) |
-| 4 | Overlay: companion + popover + mode switch | companion tracks the session; popover switches mode by keyboard, hands focus back, and chooses the session mode at launch — **started**: both proven live (57 tests); task field in the popover and summon-by-keybind still open |
+| 4 | Overlay: companion + popover + mode switch | companion tracks the session; popover switches mode, takes a typed task, hands focus back, and is summoned by keybind at launch — **started**: all proven live (66 tests); glyph rendering in the task bar (length bar today) still open |
 | 5 | Voice: PTT keybind, mic -> brain, local STT | "scroll down" by voice, no key on the model — **started**: one-shot voice + press/release split (`voice-start`/`voice-stop`, Hyprland bind pair) proven live (62 tests); a human-dictated live phrase (user speaks the keybind) still to be done by the user |
 | 6 | Safety pass + packaging | irreversible-action gate verified; installable — **both started**: packaging staging-proven (system install/AUR still open); safety gate re-verified live (confirm-deny + hard-deny, `verify-safety.sh`) |
 
@@ -130,6 +130,17 @@ run real local STT. Both additive, both upstreamable the same way.
   toplevel's elements were placed at its own origin — field/button at
   screen 778,36/778,78 in the window at 768,26, and 778,455/778,497 in the one
   at 768,445. Matching is per toplevel, not per app.
+- Live popover-task + keybind proof (`scripts/verify-popover-keybind.sh`):
+  a runtime-registered `SUPER+SHIFT+P` bind (listed in `hyprctl binds`,
+  removed after) whose command summons `swoop --summon-popover` over the
+  focused terminal; Tab edits the task field (bar fills per character,
+  pixel-checked), `2`+Return adopted mode background and task "ping gate"
+  as the session text acting on the summon-time window with no `--private`
+  (the runner scope follows the resolved window). Escape leaves the task
+  field first, a second Escape cancels the launch. Measured caveat:
+  virtual keyboards (Hyprland injection and wtype alike) do not trigger
+  compositor binds on this build, so the script fires the bind's exact
+  `exec_cmd` dispatcher; a physical press is the user's step.
 - Live popover-at-launch proof (`scripts/verify-popover-session.sh`):
   `swoop --summon-popover` (no `--mode`) summoned the popover before
   connecting; choosing background there started the session in background

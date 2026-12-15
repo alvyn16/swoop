@@ -47,22 +47,32 @@ pub const DEFAULT_COLOR: [u8; 3] = [0x7a, 0xa2, 0xf7];
 /// to the window that had it when dismissed — net focus never changes.
 pub const POPOVER_NAMESPACE: &str = "swoop-popover";
 pub const POP_W: i32 = 304;
-pub const POP_H: i32 = 112;
+pub const POP_H: i32 = 132;
 /// Segment geometry inside the popover; the verify script samples these.
 pub const SEG_X0: i32 = 8;
 pub const SEG_Y: i32 = 34;
 pub const SEG_W: i32 = 88;
 pub const SEG_H: i32 = 64;
 pub const SEG_GAP: i32 = 8;
+/// Task bar geometry: a track under the segments whose filled width grows
+/// six points per typed character (glyphs are later polish; the bar is what
+/// the verify script samples).
+pub const TASK_X0: i32 = 8;
+pub const TASK_Y: i32 = 106;
+pub const TASK_H: i32 = 16;
+pub const TASK_CHAR_W: i32 = 6;
+pub const TASK_MAX_CHARS: usize = 120;
 pub const DEFAULT_BG: [u8; 3] = [0x1e, 0x1e, 0x2e];
 pub const DEFAULT_MUTED: [u8; 3] = [0x45, 0x47, 0x5a];
 /// Modes the popover switches between, in segment order (keys 1/2/3).
 pub const MODES: [&str; 3] = ["dry-run", "background", "guide"];
 
 /// How a popover run ended: a confirmed mode, or any dismissal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PopoverOutcome {
-    Selected(usize),
+    /// Enter confirmed: mode index into MODES plus the typed task ("" when
+    /// the task field was left empty).
+    Selected { index: usize, task: String },
     Dismissed,
 }
 
@@ -196,6 +206,11 @@ struct State {
     dirty: bool,
     outcome: Option<PopoverOutcome>,
     pop_surface: Option<wl_surface::WlSurface>,
+    /// Typed task text and whether the task field is being edited (Tab
+    /// toggles; in edit mode printable keys type instead of navigating).
+    task: String,
+    editing: bool,
+    shift: bool,
     popover_file: Option<std::fs::File>,
     pop_bg: [u8; 3],
     pop_accent: [u8; 3],
@@ -211,10 +226,14 @@ impl State {
         }
     }
 
-    /// One key press by evdev code (the `key` in wl_keyboard.key):
-    /// Esc dismisses, Enter confirms, 1/2/3 and arrows choose a mode.
+    /// One key press by evdev code (the `key` in wl_keyboard.key).
+    /// Navigation mode: arrows/1/2/3 choose, Enter confirms, Esc dismisses.
+    /// Edit mode (Tab toggles): printable keys type into the task,
+    /// Backspace deletes, Esc leaves edit mode, Enter confirms.
     fn on_key(&mut self, key: u32) {
         const KEY_ESC: u32 = 1;
+        const KEY_BACKSPACE: u32 = 14;
+        const KEY_TAB: u32 = 15;
         const KEY_1: u32 = 2;
         const KEY_2: u32 = 3;
         const KEY_3: u32 = 4;
@@ -225,18 +244,70 @@ impl State {
         const KEY_UP: u32 = 103;
         const KEY_DOWN: u32 = 108;
         match key {
+            KEY_ESC if self.editing => {
+                self.editing = false;
+                self.dirty = true;
+            }
             KEY_ESC => self.outcome = Some(PopoverOutcome::Dismissed),
             KEY_ENTER | KEY_KPENTER => {
-                self.outcome = Some(PopoverOutcome::Selected(self.selected))
+                self.outcome = Some(PopoverOutcome::Selected {
+                    index: self.selected,
+                    task: self.task.clone(),
+                })
+            }
+            KEY_TAB => {
+                self.editing = !self.editing;
+                self.dirty = true;
+            }
+            KEY_BACKSPACE if self.editing => {
+                self.task.pop();
+                self.dirty = true;
+            }
+            KEY_LEFT | KEY_UP if !self.editing => {
+                self.select((self.selected + MODES.len() - 1) % MODES.len())
+            }
+            KEY_RIGHT | KEY_DOWN if !self.editing => self.select((self.selected + 1) % MODES.len()),
+            _ if self.editing => {
+                if let Some(c) = evdev_char(key, self.shift) {
+                    if self.task.chars().count() < TASK_MAX_CHARS {
+                        self.task.push(c);
+                        self.dirty = true;
+                    }
+                }
             }
             KEY_1 => self.select(0),
             KEY_2 => self.select(1),
             KEY_3 => self.select(2),
-            KEY_LEFT | KEY_UP => self.select((self.selected + MODES.len() - 1) % MODES.len()),
-            KEY_RIGHT | KEY_DOWN => self.select((self.selected + 1) % MODES.len()),
             _ => {}
         }
     }
+}
+
+/// Physical key (evdev code) to the character it types on a US layout,
+/// honouring Shift. The compositor reports physical codes, so this is a
+/// layout choice, documented as such; arrows/enter/esc never reach here.
+fn evdev_char(key: u32, shift: bool) -> Option<char> {
+    let c = match key {
+        16 => 'q', 17 => 'w', 18 => 'e', 19 => 'r', 20 => 't', 21 => 'y', 22 => 'u',
+        23 => 'i', 24 => 'o', 25 => 'p',
+        30 => 'a', 31 => 's', 32 => 'd', 33 => 'f', 34 => 'g', 35 => 'h', 36 => 'j',
+        37 => 'k', 38 => 'l',
+        44 => 'z', 45 => 'x', 46 => 'c', 47 => 'v', 48 => 'b', 49 => 'n', 50 => 'm',
+        2 => '1', 3 => '2', 4 => '3', 5 => '4', 6 => '5', 7 => '6', 8 => '7', 9 => '8',
+        10 => '9', 11 => '0', 57 => ' ', 12 => '-', 13 => '=', 26 => '[', 27 => ']',
+        39 => ';', 40 => '\'', 41 => '`', 43 => '\\', 51 => ',', 52 => '.', 53 => '/',
+        _ => return None,
+    };
+    if !shift {
+        return Some(c);
+    }
+    Some(match c {
+        '1' => '!', '2' => '@', '3' => '#', '4' => '$', '5' => '%', '6' => '^',
+        '7' => '&', '8' => '*', '9' => '(', '0' => ')', '-' => '_', '=' => '+',
+        '[' => '{', ']' => '}', ';' => ':', '\'' => '"', '`' => '~', '\\' => '|',
+        ',' => '<', '.' => '>', '/' => '?',
+        other => other.to_ascii_uppercase(),
+    })
 }
 
 impl Dispatch<wl_seat::WlSeat, ()> for State {
@@ -270,15 +341,17 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wl_keyboard::Event::Key {
-            key,
-            state: pressed,
-            ..
-        } = event
-        {
-            if matches!(pressed, wayland_client::WEnum::Value(wl_keyboard::KeyState::Pressed)) {
-                state.on_key(key);
+        match event {
+            wl_keyboard::Event::Key { key, state: pressed, .. } => {
+                if matches!(pressed, wayland_client::WEnum::Value(wl_keyboard::KeyState::Pressed)) {
+                    state.on_key(key);
+                }
             }
+            wl_keyboard::Event::Modifiers { mods_depressed, .. } => {
+                // xkb modifier mask: bit 0 is Shift.
+                state.shift = mods_depressed & 1 != 0;
+            }
+            _ => {}
         }
     }
 }
@@ -621,12 +694,29 @@ fn fill_rect(px: &mut [u8], x: i32, y: i32, w: i32, h: i32, color: [u8; 3]) {
 /// The popover's one frame: background, an accent title strip, and one
 /// segment per mode with the selected one in accent and the rest muted.
 /// Segment geometry is the SEG_* constants (the verify script samples them).
-fn draw_popover(px: &mut [u8], selected: usize, bg: [u8; 3], accent: [u8; 3], muted: [u8; 3]) {
+fn draw_popover(
+    px: &mut [u8],
+    selected: usize,
+    task_len: usize,
+    editing: bool,
+    bg: [u8; 3],
+    accent: [u8; 3],
+    muted: [u8; 3],
+) {
     fill_rect(px, 0, 0, POP_W, POP_H, bg);
     fill_rect(px, SEG_X0, 8, POP_W - 2 * SEG_X0, 10, accent);
     for i in 0..MODES.len() {
         let x = SEG_X0 + i as i32 * (SEG_W + SEG_GAP);
         fill_rect(px, x, SEG_Y, SEG_W, SEG_H, if i == selected { accent } else { muted });
+    }
+    // Task bar: muted track, accent fill growing per character; while
+    // editing, the fill is accent and the track's remainder stays muted.
+    let track_w = POP_W - 2 * TASK_X0;
+    fill_rect(px, TASK_X0, TASK_Y, track_w, TASK_H, muted);
+    let filled = ((task_len as i32) * TASK_CHAR_W).min(track_w);
+    if filled > 0 {
+        let _ = editing;
+        fill_rect(px, TASK_X0, TASK_Y, filled, TASK_H, accent);
     }
 }
 
@@ -637,7 +727,15 @@ fn redraw_popover(state: &mut State) -> Result<(), String> {
     {
         let mut mmap = unsafe { MmapMut::map_mut(file) }
             .map_err(|e| format!("cannot mmap the popover buffer: {e}"))?;
-        draw_popover(&mut mmap, state.selected, state.pop_bg, state.pop_accent, state.pop_muted);
+        draw_popover(
+            &mut mmap,
+            state.selected,
+            state.task.chars().count(),
+            state.editing,
+            state.pop_bg,
+            state.pop_accent,
+            state.pop_muted,
+        );
     }
     // Re-attach on every redraw: a damage+commit without attach presents
     // the buffer the compositor already uploaded, not the new contents
@@ -678,7 +776,7 @@ fn restore_focus(addr: Option<&str>) {
 /// Show the popover until Enter confirms, Esc dismisses, `hold` expires, or
 /// a stop signal arrives. Focus taken while summoned is given back on every
 /// exit path. The confirmed mode index is in the outcome.
-pub fn run_popover(hold: Option<Duration>) -> Result<PopoverOutcome, String> {
+pub fn run_popover(hold: Option<Duration>) -> Result<(PopoverOutcome, Option<String>), String> {
     install_signals();
     let prev = focused_window_address();
     let conn = Connection::connect_to_env()
@@ -738,7 +836,7 @@ pub fn run_popover(hold: Option<Duration>) -> Result<PopoverOutcome, String> {
     {
         let mut mmap = unsafe { MmapMut::map_mut(&file) }
             .map_err(|e| format!("cannot mmap the popover's shm file: {e}"))?;
-        draw_popover(&mut mmap, 0, state.pop_bg, state.pop_accent, state.pop_muted);
+        draw_popover(&mut mmap, 0, 0, false, state.pop_bg, state.pop_accent, state.pop_muted);
     }
     let fd = file
         .as_fd()
@@ -777,7 +875,7 @@ pub fn run_popover(hold: Option<Duration>) -> Result<PopoverOutcome, String> {
             surface.destroy();
             let _ = conn.flush();
             restore_focus(prev.as_deref());
-            return Ok(PopoverOutcome::Dismissed);
+            return Ok((PopoverOutcome::Dismissed, prev));
         }
         return Err("the compositor never configured the popover surface".into());
     }
@@ -817,7 +915,7 @@ pub fn run_popover(hold: Option<Duration>) -> Result<PopoverOutcome, String> {
     surface.destroy();
     let _ = conn.flush();
     restore_focus(prev.as_deref());
-    Ok(outcome)
+    Ok((outcome, prev))
 }
 
 /// `swoop popover [--hold-ms N]`: prints `popover: selected <mode>` on
@@ -845,11 +943,17 @@ pub fn main_popover(args: &[String]) -> i32 {
         }
     }
     match run_popover(hold_ms.map(Duration::from_millis)) {
-        Ok(PopoverOutcome::Selected(i)) => {
-            println!("popover: selected {}", MODES[i]);
+        Ok((PopoverOutcome::Selected { index, task }, window)) => {
+            println!("popover: selected {}", MODES[index]);
+            if !task.is_empty() {
+                println!("popover: task {task}");
+            }
+            if let Some(addr) = window {
+                println!("popover: window {addr}");
+            }
             0
         }
-        Ok(PopoverOutcome::Dismissed) => {
+        Ok((PopoverOutcome::Dismissed, _)) => {
             eprintln!("popover: dismissed");
             0
         }
@@ -958,10 +1062,38 @@ mod tests {
         st.on_key(106); // KEY_RIGHT wraps to dry-run
         assert_eq!(st.selected, 0);
         st.on_key(28); // KEY_ENTER
-        assert_eq!(st.outcome, Some(PopoverOutcome::Selected(0)));
+        assert_eq!(
+            st.outcome,
+            Some(PopoverOutcome::Selected { index: 0, task: String::new() })
+        );
         let mut st = State::default();
         st.on_key(1); // KEY_ESC
         assert_eq!(st.outcome, Some(PopoverOutcome::Dismissed));
+    }
+
+    #[test]
+    fn popover_editing_types_into_the_task() {
+        let mut st = State::default();
+        st.on_key(15); // KEY_TAB: enter edit mode
+        assert!(st.editing);
+        st.on_key(35); // h
+        st.on_key(23); // i
+        st.on_key(3); // digit 2 types, does not select
+        assert_eq!(st.task, "hi2");
+        assert_eq!(st.selected, 0);
+        st.on_key(14); // Backspace
+        assert_eq!(st.task, "hi");
+        st.on_key(1); // Esc leaves edit mode, does not dismiss
+        assert!(!st.editing && st.outcome.is_none());
+        st.on_key(28); // Enter confirms mode + task
+        assert_eq!(
+            st.outcome,
+            Some(PopoverOutcome::Selected { index: 0, task: "hi".into() })
+        );
+        // Shift comes from the modifiers event, applied in evdev_char.
+        assert_eq!(evdev_char(35, true), Some('H'));
+        assert_eq!(evdev_char(3, true), Some('@'));
+        assert_eq!(evdev_char(103, false), None, "arrows are not text");
     }
 
     #[test]
@@ -974,12 +1106,17 @@ mod tests {
             let i = (y * POP_W + x) as usize * 4;
             [px[i + 2], px[i + 1], px[i]]
         };
-        draw_popover(&mut px, 1, bg, accent, muted);
+        draw_popover(&mut px, 1, 0, false, bg, accent, muted);
         let seg = |i: i32| at(&px, SEG_X0 + i * (SEG_W + SEG_GAP) + SEG_W / 2, SEG_Y + SEG_H / 2);
         assert_eq!(seg(0), muted);
         assert_eq!(seg(1), accent);
         assert_eq!(seg(2), muted);
         assert_eq!(at(&px, 2, 2), bg);
+        // Task bar: empty is all muted; two characters fill 12px of accent.
+        assert_eq!(at(&px, TASK_X0 + 2, TASK_Y + 2), muted);
+        draw_popover(&mut px, 1, 2, true, bg, accent, muted);
+        assert_eq!(at(&px, TASK_X0 + 2, TASK_Y + 2), accent);
+        assert_eq!(at(&px, TASK_X0 + TASK_CHAR_W * 2 + 2, TASK_Y + 2), muted);
     }
 
     #[test]

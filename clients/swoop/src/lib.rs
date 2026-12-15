@@ -209,20 +209,62 @@ fn take_flag(args: &mut Vec<String>, flag: &str) -> bool {
     args.len() != before
 }
 
-/// The mode a popover child confirmed on its stdout
-/// (`popover: selected background`), if any.
-fn parse_popover_choice(stdout: &str) -> Option<freefall_client_core::protocol::Mode> {
-    stdout.lines().find_map(|l| {
-        l.strip_prefix("popover: selected ")
-            .and_then(|m| freefall_client_core::protocol::Mode::parse(m.trim()))
-    })
+/// What a popover child confirmed on its stdout: the mode, the typed task
+/// (when non-empty), and the window address focused at summon time.
+fn parse_popover_choice(
+    stdout: &str,
+) -> Option<(freefall_client_core::protocol::Mode, Option<String>, Option<String>)> {
+    use freefall_client_core::protocol::Mode;
+    let (mut mode, mut task, mut window) = (None, None, None);
+    for line in stdout.lines() {
+        if let Some(m) = line.strip_prefix("popover: selected ") {
+            mode = Mode::parse(m.trim());
+        } else if let Some(t) = line.strip_prefix("popover: task ") {
+            task = Some(t.to_string());
+        } else if let Some(w) = line.strip_prefix("popover: window ") {
+            window = Some(w.trim().to_string());
+        }
+    }
+    mode.map(|m| (m, task.filter(|t| !t.is_empty()), window))
+}
+
+/// Bind the window that was focused when the popover was summoned (the
+/// keybind flow, where no `--private` was given). Returns the binding and
+/// the name `--private` would have carried (its class, or the pid selector
+/// for a classless window) so the session scope stays Private.
+fn resolve_at(address: &str) -> Result<(BoundTarget, String), String> {
+    let probe = proc_probe::ProcProbe;
+    let w = hypr::windows()
+        .unwrap_or_default()
+        .into_iter()
+        .find(|w| w.address == address)
+        .ok_or_else(|| format!("the window chosen at the popover ({address}) is gone"))?;
+    if w.pid == 0 {
+        return Err("the window chosen at the popover has no process".into());
+    }
+    let selector = if w.class.is_empty() {
+        format!("pid:{}", w.pid)
+    } else {
+        format!("class:{}", w.class)
+    };
+    let binding = TargetBinding {
+        pid: w.pid,
+        start_time: freefall_client_core::privacy::ProcessProbe::start_time(&probe, w.pid)
+            .ok_or("that process is already gone")?,
+    };
+    let name = if w.class.is_empty() {
+        selector.clone()
+    } else {
+        w.class.clone()
+    };
+    Ok((BoundTarget { binding, selector }, name))
 }
 
 /// Summon the popover before a session starts and return the mode it
 /// confirmed. The popover holds the keyboard only because the user asked
 /// for it with `--summon-popover`; it gives focus back on the way out, and
 /// dismissal here cancels the launch instead of starting anything.
-fn choose_mode_with_popover() -> Result<freefall_client_core::protocol::Mode, String> {
+fn choose_mode_with_popover() -> Result<(freefall_client_core::protocol::Mode, Option<String>, Option<String>), String> {
     let exe = std::env::current_exe().unwrap_or_else(|_| "swoop".into());
     let output = std::process::Command::new(&exe)
         .args(["popover", "--hold-ms", "120000"])
@@ -333,7 +375,7 @@ pub fn main() -> i32 {
             return 2;
         }
     };
-    let bound = match &a.private {
+    let mut bound = match &a.private {
         Some(name) => match resolve_target(name) {
             Ok(t) => Some(t),
             Err(e) => {
@@ -351,9 +393,40 @@ pub fn main() -> i32 {
             eprintln!("swoop: SWOOP_NO_POPOVER is set; using --mode {}", a.mode.as_str());
         } else {
             match choose_mode_with_popover() {
-                Ok(mode) => {
+                Ok((mode, task, window_addr)) => {
                     eprintln!("popover: session mode {}", mode.as_str());
                     a.mode = mode;
+                    // The typed task fills --text when none was given; an
+                    // explicit --text always wins over the popover field.
+                    match (a.text.is_none(), task) {
+                        (true, Some(t)) => {
+                            eprintln!("popover: task adopted: {t}");
+                            a.text = Some(t);
+                        }
+                        (false, Some(_)) => {
+                            eprintln!("popover: task ignored (--text was given)");
+                        }
+                        _ => {}
+                    }
+                    // No --private: act in the window focused at summon time.
+                    if bound.is_none() {
+                        if let Some(addr) = window_addr {
+                            match resolve_at(&addr) {
+                                Ok((b, name)) => {
+                                    bound = Some(b);
+                                    // The runner derives its Private scope
+                                    // (and the brain its target app) from
+                                    // --private; without this the session
+                                    // would run full-screen.
+                                    a.private = Some(name);
+                                }
+                                Err(e) => {
+                                    eprintln!("{e}");
+                                    return 2;
+                                }
+                            }
+                        }
+                    }
                 }
                 Err(e) => {
                     eprintln!("{e}");
@@ -487,11 +560,17 @@ mod tests {
         use freefall_client_core::protocol::Mode;
         assert_eq!(
             parse_popover_choice("popover: selected background\n"),
-            Some(Mode::Background)
+            Some((Mode::Background, None, None))
         );
         assert_eq!(
-            parse_popover_choice("noise\npopover: selected guide\n"),
-            Some(Mode::Guide)
+            parse_popover_choice(
+                "noise\npopover: selected guide\npopover: task fix the window\npopover: window 0x1234\n"
+            ),
+            Some((
+                Mode::Guide,
+                Some("fix the window".into()),
+                Some("0x1234".into())
+            ))
         );
         assert_eq!(parse_popover_choice(""), None, "dismissal prints no choice");
         assert_eq!(parse_popover_choice("popover: selected banana\n"), None);
