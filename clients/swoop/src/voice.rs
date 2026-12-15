@@ -9,12 +9,19 @@
 //! starts a task from the transcript. This client runs that session in
 //! dry-run: the dictated task is planned and reported, nothing is posted.
 //!
-//! Capture is `pw-record` (PipeWire, ships with Omarchy) at 24 kHz mono,
-//! recorded for `--seconds` then stopped — press-to-talk with a fixed hold
-//! for now; the press/release split (`voice-start`/`voice-stop` from a
-//! Hyprland bind pair) builds on the same capture. `--wav FILE` feeds a
-//! recorded utterance through the identical path, which is how
-//! `scripts/verify-voice.sh` proves it without a human speaking on cue.
+//! Capture is `pw-record` (PipeWire, ships with Omarchy) at 24 kHz mono.
+//! One-shot `swoop voice --seconds N` records a fixed hold; the press/release
+//! pair is `voice-start` (spawn the recorder detached, remember its pid in
+//! the runtime dir) and `voice-stop` (signal it, parse, send). Bind them to
+//! a Hyprland key pair, e.g. in Lua config:
+//!
+//! ```lua
+//! hl.bind("SUPER+SHIFT+V", function() hl.dispatch(hl.dsp.exec_cmd("swoop voice-start")) end)
+//! hl.bind("SUPER+SHIFT+V", function() hl.dispatch(hl.dsp.exec_cmd("swoop voice-stop")) end, { release = true })
+//! ```
+//!
+//! `--wav FILE` feeds a recorded utterance through the identical send path,
+//! which is how the verify scripts prove it without a human speaking on cue.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -94,29 +101,115 @@ pub fn resample(samples: &[i16], from: u32, to: u32) -> Vec<i16> {
         .collect()
 }
 
+/// Spawn pw-record writing its WAV to `path` (from `source` when given).
+fn spawn_recorder(path: &std::path::Path, source: Option<&str>) -> Result<std::process::Child, String> {
+    let _ = std::fs::remove_file(path);
+    let mut cmd = std::process::Command::new("pw-record");
+    cmd.args(["--rate", &WIRE_RATE.to_string(), "--channels", "1", "--format", "s16"]);
+    if let Some(src) = source {
+        cmd.args(["--target", src]);
+    }
+    cmd.arg(path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("cannot run pw-record ({e}): install PipeWire (Omarchy ships it)"))
+}
+
 /// Record `seconds` from the default PipeWire source via pw-record, stop it
 /// (SIGTERM lets pw-record finalise the WAV), and parse the result.
 fn capture_live(seconds: u64) -> Result<(Vec<i16>, u32), String> {
     let path = std::env::temp_dir().join(format!("swoop-voice-{}.wav", std::process::id()));
-    let _ = std::fs::remove_file(&path);
-    let mut child = std::process::Command::new("pw-record")
-        .args([
-            "--rate",
-            &WIRE_RATE.to_string(),
-            "--channels",
-            "1",
-            "--format",
-            "s16",
-        ])
-        .arg(&path)
-        .spawn()
-        .map_err(|e| format!("cannot run pw-record ({e}): install PipeWire (Omarchy ships it)"))?;
+    let mut child = spawn_recorder(&path, None)?;
     std::thread::sleep(Duration::from_secs(seconds));
     crate::overlay::terminate(child.id());
     let _ = child.wait();
     let bytes = std::fs::read(&path)
         .map_err(|e| format!("pw-record produced no audio at {}: {e}", path.display()))?;
     let _ = std::fs::remove_file(&path);
+    parse_wav(&bytes)
+}
+
+// --------------------------------------------------------------- push-to-talk
+
+/// (pidfile, wavfile) for push-to-talk state in `dir`.
+fn state_paths(dir: &std::path::Path) -> (PathBuf, PathBuf) {
+    (dir.join("swoop-voice.pid"), dir.join("swoop-voice.wav"))
+}
+
+fn runtime_dir() -> PathBuf {
+    if let Some(d) = std::env::var_os("XDG_RUNTIME_DIR") {
+        if !d.is_empty() {
+            return PathBuf::from(d);
+        }
+    }
+    std::env::temp_dir().join(format!(
+        "swoop-voice-{}",
+        std::env::var("USER").unwrap_or_default()
+    ))
+}
+
+fn pid_alive(pid: u32) -> bool {
+    pid != 0 && std::path::Path::new(&format!("/proc/{pid}")).exists()
+}
+
+fn read_pid_file(path: &std::path::Path) -> Option<u32> {
+    std::fs::read_to_string(path).ok()?.trim().parse().ok()
+}
+
+/// Press half of push-to-talk: start the recorder detached and remember it.
+/// A second press while recording is a no-op (the bind pair can race).
+fn start_recording(source: Option<&str>) -> Result<u32, String> {
+    let (pidfile, wav) = state_paths(&runtime_dir());
+    if let Some(pid) = read_pid_file(&pidfile) {
+        if pid_alive(pid) {
+            return Ok(pid);
+        }
+    }
+    let _ = std::fs::remove_file(&pidfile);
+    if let Some(parent) = wav.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+    }
+    let child = spawn_recorder(&wav, source)?;
+    let pid = child.id();
+    // Detached on purpose: dropping the handle does not kill the child, and
+    // voice-stop (a later process) owns its lifetime from here.
+    drop(child);
+    // Catch an immediate pw-record death (bad source name) here, where the
+    // key press can still report it, not at release time.
+    for _ in 0..6 {
+        if !pid_alive(pid) {
+            let _ = std::fs::remove_file(&wav);
+            return Err("pw-record exited immediately (unknown --source?)".into());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::fs::write(&pidfile, format!("{pid}\n"))
+        .map_err(|e| format!("cannot write {}: {e}", pidfile.display()))?;
+    Ok(pid)
+}
+
+/// Release half: stop the recorder, collect its WAV, clear the state.
+fn stop_recording() -> Result<(Vec<i16>, u32), String> {
+    let (pidfile, wav) = state_paths(&runtime_dir());
+    let Some(pid) = read_pid_file(&pidfile) else {
+        return Err("not recording (voice-stop without voice-start)".into());
+    };
+    let _ = std::fs::remove_file(&pidfile);
+    if pid_alive(pid) {
+        crate::overlay::terminate(pid);
+        for _ in 0..40 {
+            if !pid_alive(pid) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    let bytes = std::fs::read(&wav)
+        .map_err(|e| format!("recorded audio missing at {}: {e}", wav.display()))?;
+    let _ = std::fs::remove_file(&wav);
     parse_wav(&bytes)
 }
 
@@ -139,7 +232,12 @@ fn run_voice(brain: &str, source: Source) -> Result<(), String> {
             (s, r, "microphone".to_string())
         }
     };
-    let pcm = resample(&samples, rate, WIRE_RATE);
+    send_utterance(brain, &samples, rate, &what)
+}
+
+/// Resample, connect, send one utterance, and report its task to the end.
+fn send_utterance(brain: &str, samples: &[i16], rate: u32, what: &str) -> Result<(), String> {
+    let pcm = resample(samples, rate, WIRE_RATE);
     let secs = pcm.len() as f64 / WIRE_RATE as f64;
     eprintln!(
         "voice: captured {secs:.1}s from {what} at {rate} Hz; sending as one utterance"
@@ -253,6 +351,82 @@ pub fn main_voice(args: &[String]) -> i32 {
     }
 }
 
+/// `swoop voice-start [--source NAME]`: press half of push-to-talk.
+/// Exits as soon as the recorder is running; `voice-stop` finishes it.
+pub fn main_voice_start(args: &[String]) -> i32 {
+    let mut source: Option<String> = None;
+    let mut it = args.iter();
+    while let Some(flag) = it.next() {
+        match flag.as_str() {
+            "--source" => match it.next() {
+                Some(v) => source = Some(v.clone()),
+                None => {
+                    eprintln!("--source needs a PipeWire source name");
+                    return 2;
+                }
+            },
+            "--help" | "-h" => {
+                eprintln!("usage: swoop voice-start [--source NAME]");
+                return 2;
+            }
+            other => {
+                eprintln!("unknown argument {other}\nusage: swoop voice-start [--source NAME]");
+                return 2;
+            }
+        }
+    }
+    match start_recording(source.as_deref()) {
+        Ok(pid) => {
+            eprintln!("voice: recording (pid {pid})");
+            0
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            1
+        }
+    }
+}
+
+/// `swoop voice-stop [--brain URL]`: release half of push-to-talk. Stops
+/// the recorder and sends the utterance like `swoop voice` does.
+pub fn main_voice_stop(args: &[String]) -> i32 {
+    let mut brain = freefall_client_core::protocol::DEFAULT_BRAIN_URL.to_string();
+    let mut it = args.iter();
+    while let Some(flag) = it.next() {
+        match flag.as_str() {
+            "--brain" => match it.next() {
+                Some(v) => brain = v.clone(),
+                None => {
+                    eprintln!("--brain needs a URL");
+                    return 2;
+                }
+            },
+            "--help" | "-h" => {
+                eprintln!("usage: swoop voice-stop [--brain URL]");
+                return 2;
+            }
+            other => {
+                eprintln!("unknown argument {other}\nusage: swoop voice-stop [--brain URL]");
+                return 2;
+            }
+        }
+    }
+    let (samples, rate) = match stop_recording() {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 1;
+        }
+    };
+    match send_utterance(&brain, &samples, rate, "microphone (push-to-talk)") {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("error: {e}");
+            1
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -296,6 +470,29 @@ mod tests {
         let mut bad = wav_bytes(&[1], 16_000, 1);
         bad[20] = 3; // float format tag
         assert!(parse_wav(&bad).is_err());
+    }
+
+    #[test]
+    fn push_to_talk_state_paths_are_stable() {
+        let (pid, wav) = state_paths(std::path::Path::new("/run/user/1000"));
+        assert_eq!(pid, std::path::Path::new("/run/user/1000/swoop-voice.pid"));
+        assert_eq!(wav, std::path::Path::new("/run/user/1000/swoop-voice.wav"));
+    }
+
+    #[test]
+    fn pid_file_roundtrip_and_liveness() {
+        let dir = std::env::temp_dir().join(format!("swoop-voice-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (pidfile, _) = state_paths(&dir);
+        assert_eq!(read_pid_file(&pidfile), None);
+        std::fs::write(&pidfile, "4242\n").unwrap();
+        assert_eq!(read_pid_file(&pidfile), Some(4242));
+        std::fs::write(&pidfile, "garbage").unwrap();
+        assert_eq!(read_pid_file(&pidfile), None);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(pid_alive(1));
+        assert!(!pid_alive(99_999_999));
+        assert!(!pid_alive(0));
     }
 
     #[test]

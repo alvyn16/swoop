@@ -65,6 +65,18 @@ clients/swoop/scripts/verify-voice.sh
 swoop voice --seconds 3 --brain ws://127.0.0.1:8765/v1/session   # speak now
 ```
 
+Push-to-talk is the press/release pair (`voice-start` spawns the recorder
+detached and remembers it in the runtime dir; `voice-stop` finishes and
+sends). Bind them in Hyprland's Lua config:
+
+```lua
+hl.bind("SUPER+SHIFT+V", function() hl.dispatch(hl.dsp.exec_cmd("swoop voice-start")) end)
+hl.bind("SUPER+SHIFT+V", function() hl.dispatch(hl.dsp.exec_cmd("swoop voice-stop")) end, { release = true })
+```
+
+`scripts/verify-voice-ptt.sh` proves the split (stand-in recorder for the
+phrase, real pw-record for the live path, stray release refused).
+
 And the keyboard path end to end — scripted brain, private capture, text into a
 window that never has focus, and `swoop stop` ending a 60 s wait:
 

@@ -272,6 +272,13 @@ pub fn main() -> i32 {
     if args.first().map(String::as_str) == Some("voice") {
         return voice::main_voice(&args[1..]);
     }
+    // Push-to-talk halves: voice-start (key press) / voice-stop (release).
+    if args.first().map(String::as_str) == Some("voice-start") {
+        return voice::main_voice_start(&args[1..]);
+    }
+    if args.first().map(String::as_str) == Some("voice-stop") {
+        return voice::main_voice_stop(&args[1..]);
+    }
     // `swoop type CLASS TEXT`: type into a window without focusing it. This is
     // the text half of the input path on its own, which is how
     // scripts/verify-input.sh checks it against a real window.

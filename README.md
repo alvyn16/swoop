@@ -52,6 +52,7 @@ clients/swoop/scripts/verify-overlay-session.sh # companion up while acting, gon
 clients/swoop/scripts/verify-popover.sh # mode-switch popover: keyboard + focus restored
 clients/swoop/scripts/verify-popover-session.sh # popover picks the mode at launch
 clients/swoop/scripts/verify-voice.sh   # dictated phrase -> whisper-local -> task
+clients/swoop/scripts/verify-voice-ptt.sh # press/release push-to-talk split
 ```
 
 With a real model, run the brain from the Python package:

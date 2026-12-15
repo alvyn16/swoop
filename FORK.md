@@ -98,7 +98,7 @@ run real local STT. Both additive, both upstreamable the same way.
 | 3 | Act: shortcuts, text, stop key | `hl.dsp.send_shortcut` reaches the target window; shifted text types; one stop key kills a session — **done**, 42 tests, live end-to-end with a scripted brain |
 | 3b | Accessibility: AT-SPI element actions | `press #N`, `type #N` and `focus #N` act on the bound app's elements without pointer or focus — **done**, 46 tests, live end-to-end on a GTK4 window; coordinate clicks (drive mode) still refused |
 | 4 | Overlay: companion + popover + mode switch | companion tracks the session; popover switches mode by keyboard, hands focus back, and chooses the session mode at launch — **started**: both proven live (57 tests); task field in the popover and summon-by-keybind still open |
-| 5 | Voice: PTT keybind, mic -> brain, local STT | "scroll down" by voice, no key on the model — **started**: `swoop voice` (pw-record or `--wav`) -> brain -> whisper-local transcript -> task, proven live (60 tests); press/release keybind split still open |
+| 5 | Voice: PTT keybind, mic -> brain, local STT | "scroll down" by voice, no key on the model — **started**: one-shot voice + press/release split (`voice-start`/`voice-stop`, Hyprland bind pair) proven live (62 tests); a human-dictated live phrase (user speaks the keybind) still to be done by the user |
 | 6 | Safety pass + packaging | irreversible-action gate verified; installable — **packaging started**: `packaging/PKGBUILD` builds `swoop-0.1.0-1` from the `v0.1.0` tag tarball, proven by staging extraction + running the staged binary; system install/AUR and the full safety re-verification still open |
 
 ## Measured on this machine
@@ -334,6 +334,17 @@ run real local STT. Both additive, both upstreamable the same way.
   answered "No speech heard" and the client exited 1 with that message —
   no hang, no empty task. The session is dry-run, so a dictated task is
   planned and reported, not acted on, until the user runs it for real.
+- Push-to-talk press/release (`scripts/verify-voice-ptt.sh`): `voice-start`
+  spawns pw-record detached with state in `$XDG_RUNTIME_DIR` (pidfile +
+  wav), a second press is a no-op, `voice-stop` signals it, parses, sends,
+  and clears state; a stray release exits 1 before connecting. Segment 1
+  substitutes a fake `pw-record` on PATH (same file/SIGTERM contract) for
+  determinism and segment 2 runs the real recorder on room silence.
+  Feeding known speech through a virtual PipeWire monitor instead was
+  tried first and abandoned: paplay into a null sink, captured from its
+  monitor, arrives clipping (33% of samples at full scale even at 25%
+  playback volume) and whisper hears mush ("[MUSIC PLAYING]") — the chain
+  destroys the signal before swoop sees it; measured, not guessed.
 - **There is no pointer dispatcher.** `hl.dsp.cursor` is only
   `{move, move_to_corner}`. A click needs a virtual pointer (which moves the
   visible cursor, so never in background mode) or an AT-SPI element action.
