@@ -11,6 +11,8 @@
 //!   not used: it silently drops uppercase, digits and symbols on this build.
 //! - [`stop`]: a stop socket bound to a Hyprland key, standing in for the
 //!   Esc-twice monitor that Wayland cannot provide.
+//! - [`overlay`]: the layer-shell companion surface (slice 4): visible,
+//!   theme-coloured, never focused, stops cleanly.
 //! - [`ax`]: AT-SPI over D-Bus, the bound app's elements only, acting without
 //!   the pointer. Wayland clients cannot report screen coordinates, so
 //!   toplevels are matched to Hyprland windows and their extents translated.
@@ -24,6 +26,7 @@ pub mod hypr;
 pub mod input;
 pub mod keys;
 pub mod lua;
+pub mod overlay;
 pub mod pixels;
 pub mod proc_probe;
 pub mod stop;
@@ -148,6 +151,11 @@ pub fn main() -> i32 {
                 1
             }
         };
+    }
+    // `swoop overlay [--color HEX] [--hold-ms N]`: the companion surface.
+    // Runs until the hold expires or SIGTERM/SIGINT; takes no focus.
+    if args.first().map(String::as_str) == Some("overlay") {
+        return overlay::main_overlay(&args[1..]);
     }
     // `swoop type CLASS TEXT`: type into a window without focusing it. This is
     // the text half of the input path on its own, which is how

@@ -93,7 +93,7 @@ extend this deviation without recording it here the same way.
 | 2 | Capture polish: change-gated, multi-monitor, Private mode | Private mode captured per window — **done**; change-gating and multi-monitor still open |
 | 3 | Act: shortcuts, text, stop key | `hl.dsp.send_shortcut` reaches the target window; shifted text types; one stop key kills a session — **done**, 42 tests, live end-to-end with a scripted brain |
 | 3b | Accessibility: AT-SPI element actions | `press #N`, `type #N` and `focus #N` act on the bound app's elements without pointer or focus — **done**, 46 tests, live end-to-end on a GTK4 window; coordinate clicks (drive mode) still refused |
-| 4 | Overlay: companion + popover + mode switch | visible, theme-aware, stops cleanly |
+| 4 | Overlay: companion + popover + mode switch | companion surface visible, theme-aware, stops cleanly — **started**: `swoop overlay` proven live (50 tests); popover, mode switch and session-lifecycle wiring still open |
 | 5 | Voice: PTT keybind, mic -> brain, local STT | "scroll down" by voice, no key on the model |
 | 6 | Safety pass + packaging | irreversible-action gate verified; installable |
 
@@ -126,6 +126,12 @@ extend this deviation without recording it here the same way.
   toplevel's elements were placed at its own origin — field/button at
   screen 778,36/778,78 in the window at 768,26, and 778,455/778,497 in the one
   at 768,445. Matching is per toplevel, not per app.
+- Live overlay proof (`scripts/verify-overlay.sh`, no windows spawned):
+  `swoop overlay --color ff00ff` appeared at 1364,824 (160x28, top layer),
+  screenshot centre pixel exactly 255,0,255, focus never moved; SIGTERM
+  stopped it with exit 0 and the layer gone, and `--hold-ms` expiry did the
+  same. With no `--color` it resolved the current Omarchy theme accent
+  (`#8d8d8d`, Vantablack) from `~/.local/state/omarchy/current/theme/colors.toml`.
 - Live plain-Return proof (`scripts/verify-return.sh`, Chromium profile it
   spawns itself): turn 1 `type "Swoop1"` + `wait 3000`, turn 2 `press return`
   — the form in a never-focused Chromium window submitted and its title
@@ -263,6 +269,18 @@ extend this deviation without recording it here the same way.
   not reproducible with GTK4 (it defaults the class to "GTK Application"), so
   the pid delivery is proven at the Hyprland level and the selector logic by
   unit test, not end-to-end on that app.
+- **Layer-shell surfaces must configure before they attach.** Attaching a
+  buffer to a `zwlr_layer_surface_v1` that has not been configured is a
+  protocol error from Hyprland ("layerSurface was not configured, but a buffer
+  was attached" — the run exits 1 with the message, which is how this was
+  found). The order is: set size/anchor, commit empty, ack the configure,
+  then attach and commit. Two more measured traps in the same module:
+  `delegate_noop!` in the plain form *panics* on interfaces that emit events
+  (`wl_shm` formats, `wl_surface` enter/leave, `wl_buffer` release all do;
+  the `ignore` form is required), and Hyprland lists the layer in
+  `hyprctl -j layers` (and fades it in) before the first buffer lands, so a
+  screenshot check must poll the pixel, not sample once (first sample caught
+  a 19% fade blend; settled frame is exact, 160x28 magenta pixels).
 - **There is no pointer dispatcher.** `hl.dsp.cursor` is only
   `{move, move_to_corner}`. A click needs a virtual pointer (which moves the
   visible cursor, so never in background mode) or an AT-SPI element action.

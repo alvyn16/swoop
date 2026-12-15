@@ -14,6 +14,10 @@ NAME` it acts in that one app, three ways:
   call `Action.DoAction`, `EditableText.InsertText` and `Component.GrabFocus` on
   the object itself. No pointer, no focus, and it works in a window you are not
   looking at. See [Accessibility](#accessibility).
+- **The companion overlay** (slice 4, in progress): `swoop overlay` shows a
+  small theme-coloured layer-shell indicator that never takes focus or
+  keyboard, and stops cleanly on SIGTERM or `--hold-ms`. The popover and the
+  session-lifecycle wiring (show while acting) are next.
 - **Clicks by coordinate** are still refused: Hyprland exposes no pointer
   dispatcher, and drive mode (which could use a virtual pointer) needs the
   app's consent flow.
@@ -51,6 +55,7 @@ window that never has focus, and `swoop stop` ending a 60 s wait:
 ```sh
 clients/swoop/scripts/verify-e2e.sh
 clients/swoop/scripts/verify-return.sh   # plain press return, gate floor cleared
+clients/swoop/scripts/verify-overlay.sh  # companion surface: visible, no focus, clean stop
 ```
 
 The client string in `session.create` is `freefall-linux/swoop-0.1`, not

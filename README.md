@@ -37,6 +37,7 @@ clients/swoop/scripts/verify-input.sh   # shortcuts + shifted text, no focus
 clients/swoop/scripts/verify-ax.sh      # AT-SPI elements, Return, press
 clients/swoop/scripts/verify-e2e.sh     # scripted brain -> keyboard -> stop
 clients/swoop/scripts/verify-return.sh  # plain press return (focus reported)
+clients/swoop/scripts/verify-overlay.sh # companion surface: visible, no focus, clean stop
 ```
 
 With a real model, run the brain from the Python package:
