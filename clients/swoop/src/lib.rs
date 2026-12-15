@@ -1,4 +1,4 @@
-//! Freefall client for Omarchy: Arch + Hyprland, Wayland only.
+//! Swoop: the Freefall client for Omarchy (Arch + Hyprland, Wayland).
 //!
 //! The session, protocol, safety and privacy rules come from
 //! `freefall-client-core`, unchanged. This crate adds the Omarchy backends:
@@ -21,10 +21,17 @@ pub mod proc_probe;
 
 use freefall_client_core::backend::Backends;
 use freefall_client_core::privacy::TargetBinding;
-use freefall_client_core::runner::{Args, parse_args, run_with, RunHooks};
+use freefall_client_core::runner::{Args, FAKE_TARGET, RunHooks, parse_args, run_with};
 use freefall_client_core::session::UserMonitor;
 
-pub const CLIENT_NAME: &str = "freefall-omarchy/0.1";
+/// `client` in session.create.
+///
+/// The base has to stay `freefall-linux`: core's `platform_of` reads the part
+/// before the slash to declare `platform: "linux"`, and the brain plans `ctrl`
+/// shortcuts from it. A name core does not recognise leaves platform unset,
+/// and the brain then assumes its own OS, which is macOS: every `press cmd+t`
+/// it plans would be a no-op here. The fork names itself in the version part.
+pub const CLIENT_NAME: &str = "freefall-linux/swoop-0.1";
 
 /// Shown before the first frame: what is shared, with whom, and how to stop.
 pub fn disclosure(a: &Args) -> String {
@@ -101,7 +108,7 @@ pub fn main() -> i32 {
                 return 2;
             }
         },
-        None => freefall_client_core::runner::FAKE_TARGET,
+        None => FAKE_TARGET,
     };
     let backends = match backends() {
         Ok(b) => b,
@@ -127,5 +134,17 @@ pub fn main() -> i32 {
             eprintln!("error: {e}");
             1
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// If this fails, the brain plans macOS shortcuts: `press cmd+t` does
+    /// nothing on Hyprland, and the failure looks like the model being stupid.
+    #[test]
+    fn the_client_name_declares_linux() {
+        assert_eq!(freefall_client_core::protocol::platform_of(CLIENT_NAME), Some("linux"));
     }
 }

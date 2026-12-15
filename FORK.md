@@ -1,7 +1,25 @@
-# Fork notes
+# Swoop — fork notes
 
-Fork of [freefall](https://github.com/walidboulanouar/freefall) (MIT), retargeted from
+A fork of [freefall](https://github.com/walidboulanouar/freefall) (MIT), retargeted from
 macOS to Omarchy (Arch + Hyprland, Wayland only). Upstream: `git remote -v`.
+
+Swoop: a canopy swoop is fast, low, precise, and ends exactly on the target —
+which is the whole claim. It keeps the skydiving metaphor the fork came from and
+was free on GitHub.
+
+Names we keep from upstream: the `freefall` brain package, the `freefall-linux`
+client base string, the `clients/` layout. Forking is not a rename refactor; the
+rebrand is the binary, the repo and the launcher entry.
+
+## Gotcha: the client string
+
+`core::protocol::platform_of` maps `freefall-linux/…` to `platform: "linux"` and
+anything else to nothing. With no platform, the brain assumes its own OS, which
+`platforms.local_platform()` reports as macOS on Linux, so the planner writes
+`press cmd+t` and nothing happens on Hyprland. The client therefore declares
+itself `freefall-linux/swoop-0.1`, and a test fails if that ever stops yielding
+`linux`. Upstreamable fix: let `platform_of` accept any `…-linux` base, or have
+the client send `platform` explicitly.
 
 ## Rule: upstream dirs stay byte-identical
 
@@ -12,7 +30,7 @@ and safety gate for free.
 
 Our work lives in:
 
-- `clients/omarchy/` — the client: capture, input, overlay UI, voice.
+- `clients/swoop/` — the client: capture, input, overlay UI, voice.
 - `clients/linux/` — read as reference (portal/X11 backends); copy code out of it
   rather than editing it.
 - `README.md`, `docs/` — our surface. Keep `LICENSE` and its copyright notice.
@@ -59,7 +77,7 @@ as upstream names; forking is not a rename refactor.
 
 | # | Slice | Done when |
 |---|---|---|
-| 0 | Fork, decisions, build | `omarchy` branch, this file, brain runs — **done** |
+| 0 | Fork, decisions, build | `swoop` branch, this file, brain runs — **done** |
 | 1 | Skeleton client: connect, capture, observe, dry-run only | real frames reach the brain, nothing posted — **done**, 10 tests, 24 ms/frame |
 | 2 | Capture polish: change-gated, multi-monitor, Private mode | frames only when the screen changed; Private fails closed or works |
 | 3 | Act: `wtype` + `hyprctl` keys, AT-SPI, stop monitor | types into the focused window without moving the pointer |
@@ -70,7 +88,7 @@ as upstream names; forking is not a rename refactor.
 ## Measured on this machine
 
 - grim 1920x1080 PPM: 24 ms, ~6 MB, logical pixels — 1:1 with screen points.
-- `cargo build -p freefall-omarchy`: clean; `cargo test`: 10 passed; clippy clean.
+- `cargo build -p swoop`: clean; `cargo test`: 11 passed; clippy clean.
 - Dry run against the scripted brain: session established, command accepted,
   nothing posted.
 - `hdmi`/`scale`: Hyprland reports logical size (1920x1080 at scale 1.25) and

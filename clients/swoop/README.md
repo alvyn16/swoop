@@ -1,12 +1,19 @@
-# Freefall client for Omarchy
+# Swoop
 
-Hyprland-only client for the Freefall brain. Slice 1: dry run. It captures the
-screen and reports what it *would* do; it types and clicks nothing.
+A fork of [Freefall](https://github.com/walidboulanouar/freefall) for Omarchy:
+Arch + Hyprland, Wayland only. Slice 1 is a dry run — it captures the screen
+and reports what it *would* do; it types and clicks nothing.
+
+The client string in `session.create` is `freefall-linux/swoop-0.1`, not
+`swoop/0.1`: core's `platform_of` reads the part before the slash to declare
+`platform: "linux"`, and the brain picks its keyboard dialect (`ctrl` vs `cmd`)
+from that. An unrecognised name leaves platform unset, the brain assumes its
+own OS, and every `press cmd+t` it plans is a no-op here.
 
 ```
-cargo build --manifest-path clients/Cargo.toml -p freefall-omarchy
-cargo test  --manifest-path clients/Cargo.toml -p freefall-omarchy
-./clients/target/debug/omarchy-agent --brain ws://127.0.0.1:8765/v1/session \
+cargo build --manifest-path clients/Cargo.toml -p swoop
+cargo test  --manifest-path clients/Cargo.toml -p swoop
+./clients/target/debug/swoop --brain ws://127.0.0.1:8765/v1/session \
   --text "scroll down" --seconds 10
 ```
 
@@ -15,7 +22,7 @@ the scripted model:
 
 ```
 python clients/scripts/fake_brain.py --data-dir /tmp/fake-brain   # prints PORT <n>
-./clients/target/debug/omarchy-agent --brain ws://127.0.0.1:<n>/v1/session --text "scroll down"
+./clients/target/debug/swoop --brain ws://127.0.0.1:<n>/v1/session --text "scroll down"
 ```
 
 ## Why not the portal

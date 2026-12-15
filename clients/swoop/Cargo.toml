@@ -1,5 +1,5 @@
 [package]
-name = "freefall-omarchy"
+name = "swoop"
 description = "Freefall client for Omarchy (Arch + Hyprland, Wayland): capture through wlr-screencopy, input through wtype and hyprctl."
 version.workspace = true
 edition.workspace = true
@@ -8,7 +8,7 @@ license.workspace = true
 publish = false
 
 [[bin]]
-name = "omarchy-agent"
+name = "swoop"
 path = "src/main.rs"
 
 [dependencies]
