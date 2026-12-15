@@ -1054,9 +1054,11 @@ name = "swoop"
 version = "0.1.0"
 dependencies = [
  "freefall-client-core",
+ "freefall-linux",
  "jpeg-encoder",
  "serde",
  "serde_json",
+ "zbus",
 ]
 
 [[package]]

@@ -13,10 +13,11 @@
 //! such defect, and because it can target a window it does not need the
 //! focus-and-restore dance that `wtype` did.
 //!
-//! Clicks have no equivalent: Hyprland exposes no pointer dispatcher, so a
+//! Clicks have no equivalent here: Hyprland exposes no pointer dispatcher, so a
 //! click needs a virtual pointer (which moves the visible cursor, so it can
-//! never be background mode) or an AT-SPI element action. Both are slice 3b;
-//! until then a click is refused with a reason instead of approximated.
+//! never be background mode) or an AT-SPI element action. Element actions live
+//! in [`crate::ax`]; a click by coordinate is refused with a reason instead of
+//! approximated.
 
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};

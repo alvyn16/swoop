@@ -3,14 +3,20 @@
 A fork of [Freefall](https://github.com/walidboulanouar/freefall) for Omarchy:
 Arch + Hyprland, Wayland only.
 
-Slice 3 is in. Dry-run is still the default; with `--mode background --private
-NAME` it acts in that one app. Shortcuts *and* text go through Hyprland's own
-`hl.dsp.send_shortcut`, addressed at the window, so neither one takes focus from
-what you are doing. Text is typed one key stroke per character
-(`keys::text_keys`), because `wtype` silently types nothing for uppercase,
-digits and symbols on this build. Clicks are refused — Hyprland exposes no
-pointer dispatcher, and a background click needs an AT-SPI element action,
-which is slice 3b.
+Slice 3b is in. Dry-run is still the default; with `--mode background --private
+NAME` it acts in that one app, three ways:
+
+- **Shortcuts and text** through Hyprland's own `hl.dsp.send_shortcut`,
+  addressed at the window, so neither takes focus from what you are doing. Text
+  is typed one key stroke per character (`keys::text_keys`), because `wtype`
+  silently types nothing for uppercase, digits and symbols on this build.
+- **Element actions** through AT-SPI: `press #N`, `type #N "..."` and `focus #N`
+  call `Action.DoAction`, `EditableText.InsertText` and `Component.GrabFocus` on
+  the object itself. No pointer, no focus, and it works in a window you are not
+  looking at. See [Accessibility](#accessibility).
+- **Clicks by coordinate** are still refused: Hyprland exposes no pointer
+  dispatcher, and drive mode (which could use a virtual pointer) needs the
+  app's consent flow.
 
 Stop is a socket, not a key grab: bind it in your Hyprland config.
 
@@ -29,6 +35,14 @@ Verify the input path on your own session without letting it touch your apps:
 
 ```sh
 clients/swoop/scripts/verify-input.sh
+```
+
+Read an app's elements, or check the whole accessibility path on a GTK4 window
+this script spawns (and, with a brain on hand, has that brain type into it):
+
+```sh
+./clients/target/debug/swoop ax zen          # numbered elements, read only
+clients/swoop/scripts/verify-ax.sh
 ```
 
 The client string in `session.create` is `freefall-linux/swoop-0.1`, not
@@ -87,10 +101,51 @@ memory, downscaled and JPEG-encoded before it goes on the wire.
 - **Acting.** `--mode background` and `drive` refuse without a target app
   (`--private NAME`), and refuse without a bound stop socket. Those are the two
   things that keep acting safe, so the refusal is the feature.
-- **Accessibility.** `act` refuses because AT-SPI is not wired, and `tree`
-  answers with an empty table. The brain asks every session; an error there
-  aborts the whole task, while an empty table makes the planner use
-  coordinates. Returning elements that cannot be read would be the lie.
+- **Elements that cannot be placed.** An AT-SPI toplevel is matched to a
+  Hyprland window of the same process by size and title, or by a unique size
+  when the title changed. A toplevel that does not match is not walked: listing
+  elements at coordinates we cannot place would be worse than listing none, and
+  the planner then acts by coordinate. Two windows of one process with the same
+  size and no title match are refused for the same reason.
+
+## Accessibility
+
+The walk is upstream's (`clients/linux/src/atspi.rs`): only the bound process's
+own D-Bus connections are read (pid plus `/proc` start time), password text is
+never read, hidden subtrees are skipped, and the walk is capped. What is new
+here is the coordinate correction, and it is not cosmetic.
+
+**AT-SPI screen coordinates are meaningless on Wayland.** A Wayland client
+cannot know where its surface is, so GTK4 answers `GetExtents(SCREEN)` with
+`(0, 0, w, h)` for every element. Measured on this machine, one GTK4 window:
+
+```text
+entry    SCREEN 0,0,744x34    WINDOW 12,12,744x34
+button   SCREEN 0,0,744x34    WINDOW 12,54,744x34
+label    SCREEN 0,0,744x18    WINDOW 12,96,744x18
+```
+
+A Private frame's region starts at the app's own window, so `SCREEN` extents
+would be negative, and the core drops an element whose centre is outside the
+frame — every element, silently. `swoop` reads `WINDOW` extents and adds the
+toplevel's position, which Hyprland does know (`hyprctl -j clients`); an
+XWayland window is left alone because an X11 client does know its position. The
+result for the same window at `768,26`: field at `12,12` (screen `780,38`),
+button at `12,54` (screen `780,80`).
+
+Two smaller things found the same way:
+
+- GTK4 exposes a `GtkEntry` as AT-SPI role "text box", which upstream's role map
+  does not know: the text field arrived as a generic group and could never be
+  typed into. `ax::walk_role_name` maps it to "entry" before the walk.
+- Chromium only builds its tree when started with
+  `--force-renderer-accessibility` (setting `org.a11y.Status.IsEnabled` after it
+  is running, or toggling it, does not wake it). Firefox and Zen expose theirs
+  when `IsEnabled` is true. GTK4 apps need no flag.
+
+Reading a tree is not free: one `hyprctl -j clients` plus several D-Bus calls
+per node, capped at 1.5 s per call so a busy app cannot stall the client. A
+13-element Chromium window took 227 ms; the GTK4 probe, 4 elements, 30 ms.
 
 ## Why not wtype
 

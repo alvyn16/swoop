@@ -8,13 +8,13 @@ Swoop is a fork of [Freefall](https://github.com/walidboulanouar/freefall) (MIT)
 retargeted from macOS to Omarchy. The brain, the protocol and the safety gate are
 upstream's and stay mergeable; the client is new.
 
-**Status: slice 3.** Dry-run is the default and posts nothing. With
+**Status: slice 3b.** Dry-run is the default and posts nothing. With
 `--mode background --private NAME` it acts in that one app: shortcuts and text
-both through Hyprland's own injection, addressed at the window so neither takes
-focus, plus a stop socket you bind to a key. Private mode captures that app's own
-windows (`grim -T`), so its frames cannot contain another window at all. Clicks
-are refused until slice 3b (no pointer dispatcher exists on Hyprland). See
-[FORK.md](FORK.md) and [clients/swoop](clients/swoop).
+through Hyprland's own injection (addressed at the window, so neither takes
+focus), and element actions through AT-SPI (press, type and focus on the
+element, no pointer). Private mode captures that app's own windows (`grim -T`),
+so its frames cannot contain another window at all. A stop socket is bound to a
+key. See [FORK.md](FORK.md) and [clients/swoop](clients/swoop).
 
 ## Try it
 
@@ -63,10 +63,11 @@ stop is a socket instead.
 
 ## What is not built yet
 
-Clicks (slice 3b: AT-SPI element actions, or a virtual pointer in drive mode),
-the overlay companion, and voice. Accessibility is not wired: the client answers
-an element query with an empty table, which makes the planner fall back to
-coordinates instead of aborting the task.
+Clicks by coordinate (a virtual pointer needs drive mode, and drive needs the
+app's consent flow), the overlay companion, and voice. Accessibility is wired:
+element actions go through AT-SPI, and the client translates AT-SPI's
+window-local extents to the screen, because a Wayland client cannot know where
+its own window is.
 
 ## Permissions and privacy
 

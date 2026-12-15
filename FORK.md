@@ -47,7 +47,7 @@ as upstream names; forking is not a rename refactor.
 | Protocol + JSON Schema | `protocol/` | versioned, tested |
 | Shared client core: session, protocol, safety, privacy, fakes | `clients/core/` | 69 tests green on this box |
 | Wayland capture/input via portals | `clients/linux/` | builds with `--features pipewire`; runtime untested on Wayland |
-| AT-SPI background mode | `clients/linux/src/atspi*` | pure-tested, real app coverage unproven |
+| AT-SPI background mode | `clients/linux/src/atspi*` | used as a crate dependency (`freefall_linux::atspi`); its walk runs unchanged, see the Wayland extents finding |
 
 ## What we build
 
@@ -81,7 +81,7 @@ as upstream names; forking is not a rename refactor.
 | 1 | Skeleton client: connect, capture, observe, dry-run only | real frames reach the brain, nothing posted — **done**, 10 tests, 24 ms/frame |
 | 2 | Capture polish: change-gated, multi-monitor, Private mode | Private mode captured per window — **done**; change-gating and multi-monitor still open |
 | 3 | Act: shortcuts, text, stop key | `hl.dsp.send_shortcut` reaches the target window; shifted text types; one stop key kills a session — **done**, 42 tests, live end-to-end with a scripted brain |
-| 3b | Pointer: AT-SPI element actions, or virtual-pointer clicks | a click lands without an element tree, or background clicks go through AT-SPI |
+| 3b | Accessibility: AT-SPI element actions | `press #N`, `type #N` and `focus #N` act on the bound app's elements without pointer or focus — **done**, 46 tests, live end-to-end on a GTK4 window; coordinate clicks (drive mode) still refused |
 | 4 | Overlay: companion + popover + mode switch | visible, theme-aware, stops cleanly |
 | 5 | Voice: PTT keybind, mic -> brain, local STT | "scroll down" by voice, no key on the model |
 | 6 | Safety pass + packaging | irreversible-action gate verified; installable |
@@ -89,7 +89,7 @@ as upstream names; forking is not a rename refactor.
 ## Measured on this machine
 
 - grim 1920x1080 PPM: 24 ms, ~6 MB, logical pixels — 1:1 with screen points.
-- `cargo build -p swoop`: clean; `cargo test`: 33 passed; clippy clean.
+- `cargo build -p swoop`: clean; `cargo test`: 46 passed; clippy clean.
 - Dry run against the scripted brain: session established, command accepted,
   nothing posted.
 - Live input check (`scripts/verify-input.sh`, windows it spawns itself):
@@ -104,9 +104,14 @@ as upstream names; forking is not a rename refactor.
   every grab refuse: Hyprland reports physical size and scale, and grim follows
   the output scale. Whole-monitor grabs use `grim -s 1`; Private frames are
   composed at the output scale.
-- `hdmi`/`scale`: Hyprland reports logical size (1920x1080 at scale 1.25) and
-  grim returns that same size, so no frame/point mapping is needed. Verified,
-  because a mismatch here sends every click to the wrong place.
+- AT-SPI over D-Bus, GTK4 probe window (4 elements): 30 ms for the whole walk.
+  Chromium with `--force-renderer-accessibility` (13 elements): 227 ms. Both
+  include one `hyprctl -j clients`; each D-Bus call is capped at 1.5 s so a busy
+  app cannot stall the client.
+- Live accessibility end-to-end (`scripts/verify-ax.sh`, app it spawns itself):
+  the scripted brain's `type #1 "Ada"` and `press #2` reached a GTK4 window that
+  never had focus — the app printed `PRESSED 1 entry='Ada'` from its own button
+  handler — and focus stayed on T3Code. `swoop stop` then ended the session.
 
 
 ## Findings, with how they were established
@@ -146,10 +151,49 @@ as upstream names; forking is not a rename refactor.
   notification surface, and no way for another window to appear in it. The
   stable id is `stableId` in `hyprctl -j clients`. `-s 1` is ignored with `-T`,
   hence composing at the output scale.
-- **An AX error kills the whole task.** The brain asks for an element tree at
-  session start; returning an error from `tree` aborted the task with
-  "command failed or denied" before any input was posted. An empty table is the
-  answer that makes the planner fall back to coordinates.
+- **An AX error kills the whole task.** The core sends an element table with
+  every frame (`session::send_table`), and that call propagates an error with
+  `?`, so returning an error from `tree` aborted the task with "command failed
+  or denied" before any input was posted. `tree` now answers with the elements
+  it could read (empty when it could not) and warns once on stderr.
+- **AT-SPI screen coordinates are meaningless on Wayland.** A Wayland client
+  cannot know where its surface is, so GTK4 answers `GetExtents(SCREEN)` with
+  `(0, 0, w, h)` for every element, while `GetExtents(WINDOW)` is correct. One
+  GTK4 window, measured:
+
+  ```text
+  entry    SCREEN 0,0,744x34    WINDOW 12,12,744x34
+  button   SCREEN 0,0,744x34    WINDOW 12,54,744x34
+  label    SCREEN 0,0,744x18    WINDOW 12,96,744x18
+  ```
+
+  A Private frame's region starts at the app's window, so SCREEN extents are
+  negative, and `element_table` drops every element whose centre is outside the
+  frame — silently. The client reads WINDOW extents and adds the toplevel's
+  position from `hyprctl -j clients`; XWayland windows keep SCREEN extents
+  because an X11 client does know its position (`xwayland` in `hyprctl -j
+  clients`). A toplevel that cannot be matched to a window by size and title (or
+  by a unique size) is not walked: listing elements at guessed positions is
+  worse than none. Established by reading both coordinate types for the same
+  nodes from a live GTK4 app, then confirming the translated table in
+  `swoop ax` (field at 12,12 in a window at 768,26; score 780,38).
+- **GTK4 calls a text field "text box".** `Accessible.GetRoleName` returns
+  "text box" for a `GtkEntry`, which upstream's role map does not know, so the
+  field arrived as a generic group: not a control, never listed, impossible to
+  type into. The source maps "text box" to "entry" before the shared walk sees
+  it (upstreamable: add it to `atspi::role`). Same for `GtkSwitch` ("switch"),
+  still a group — not needed to press anything yet.
+- **Chromium only builds its tree when told to.** `--force-renderer-accessibility`
+  produces the full tree (13 elements on about:blank); without it Chromium is in
+  the registry with a frame and no children, and setting
+  `org.a11y.Status.IsEnabled` (or toggling it) after start does not wake it.
+  GTK4 apps need no flag; Firefox/Zen expose theirs when `IsEnabled` is true, so
+  `swoop` sets it on connect (once per session, best effort).
+- **Toolkit accessibility is a session-wide flag.** `org.a11y.Status.IsEnabled`
+  is what tells GTK4 and Qt that an assistive technology is running; the client
+  sets it when it opens the accessibility bus, which it only does for a bound
+  app (private mode), never for a full-screen session. Best effort: another AT
+  may own the bus.
 - **A `wait` blocked the stop.** `post` ran synchronously, so the stop socket
   was only read between commands: `swoop stop` during a long wait did nothing
   until it finished. The listener now runs on its own thread, sets a flag, and

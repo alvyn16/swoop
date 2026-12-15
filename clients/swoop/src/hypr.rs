@@ -29,12 +29,18 @@ pub struct Window {
     pub pid: u32,
     #[serde(default)]
     pub class: String,
+    #[serde(default)]
+    pub title: String,
     pub at: [f64; 2],
     pub size: [f64; 2],
     #[serde(default)]
     pub mapped: bool,
     #[serde(default)]
     pub hidden: bool,
+    /// An X11 client knows its own screen position; a Wayland one does not.
+    /// AT-SPI extents are global for XWayland and window-local otherwise.
+    #[serde(default)]
+    pub xwayland: bool,
     /// Hyprland's stable toplevel identifier, which `grim -T` captures. Unlike
     /// the address it survives the window being re-created.
     #[serde(default, rename = "stableId")]

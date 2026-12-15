@@ -11,8 +11,9 @@
 //!   not used: it silently drops uppercase, digits and symbols on this build.
 //! - [`stop`]: a stop socket bound to a Hyprland key, standing in for the
 //!   Esc-twice monitor that Wayland cannot provide.
-//! - [`ax`]: AT-SPI is slice 3b; it answers with an empty tree (so the brain
-//!   uses coordinates) and refuses element actions.
+//! - [`ax`]: AT-SPI over D-Bus, the bound app's elements only, acting without
+//!   the pointer. Wayland clients cannot report screen coordinates, so
+//!   toplevels are matched to Hyprland windows and their extents translated.
 //!
 //! Dry-run is the default and posts nothing. Acting needs `--private NAME`
 //! (background mode acts in one app) and a bound stop socket.
@@ -63,7 +64,7 @@ pub fn disclosure(a: &Args) -> String {
         "This build plans only: it clicks and types nothing.".to_string()
     } else {
         format!(
-            "It acts in {} only, through Hyprland's own key injection. Stop it with `swoop stop`.",
+            "It acts in {} only: keys through Hyprland's own injection, elements through AT-SPI. Stop it with `swoop stop`.",
             a.private.as_deref().unwrap_or("the target app")
         )
     };
@@ -80,7 +81,7 @@ pub fn backends(
 ) -> Result<Backends, String> {
     Ok(Backends {
         capture: Box::new(capture::HyprlandCapture::new(target)?),
-        ax: Box::new(ax::NoAccessibility),
+        ax: Box::new(ax::OmarchyAx::new()),
         input: Box::new(input::HyprlandInput { class, stop }),
         probe: Box::new(proc_probe::ProcProbe),
     })
@@ -157,6 +158,24 @@ pub fn main() -> i32 {
             }
             _ => {
                 eprintln!("usage: swoop type CLASS TEXT");
+                2
+            }
+        };
+    }
+    // `swoop ax CLASS`: the app's accessibility elements, as the brain sees
+    // them. Read-only, so no stop socket is needed; scripts/verify-ax.sh uses
+    // it to check that elements are placed where the windows are.
+    if args.first().map(String::as_str) == Some("ax") {
+        return match args.as_slice() {
+            [_, class, ..] => match resolve_target(class) {
+                Ok(t) => ax::dump(t.binding),
+                Err(e) => {
+                    eprintln!("{e}");
+                    2
+                }
+            },
+            _ => {
+                eprintln!("usage: swoop ax CLASS");
                 2
             }
         };
