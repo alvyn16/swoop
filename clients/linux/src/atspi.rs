@@ -45,6 +45,7 @@ pub const ROLE_PASSWORD_TEXT: u32 = 40;
 
 /// AtspiStateType bits used here.
 pub mod state {
+    pub const FOCUSED: u32 = 12;
     pub const ENABLED: u32 = 8;
     pub const SENSITIVE: u32 = 24;
     pub const SHOWING: u32 = 25;
@@ -67,6 +68,9 @@ pub struct Accessible {
     pub text: Option<String>,
     /// STATE_ENABLED / STATE_SENSITIVE.
     pub enabled: bool,
+    /// STATE_FOCUSED: the keyboard-focused element, when the toolkit
+    /// reports one (absent while its window is unfocused in GTK4).
+    pub focused: bool,
     /// Component.GetExtents mapped to frame pixels by the backend.
     pub rect: [i64; 4],
     pub children: Vec<Accessible>,
@@ -86,6 +90,7 @@ pub fn to_ax(a: &Accessible, app: TargetBinding) -> AxNode {
         value: if secure { None } else { a.text.clone() },
         enabled: a.enabled,
         secure,
+        focused: a.focused,
         owner: Some(app),
         rect: a.rect,
         children: if secure {
@@ -255,12 +260,14 @@ impl Walk<'_> {
             None
         };
         let enabled = has_state(&info.states, state::ENABLED) || has_state(&info.states, state::SENSITIVE);
+        let focused = has_state(&info.states, state::FOCUSED);
         let mut a = Accessible {
             role_name,
             name: info.name.clone(),
             description: info.description.clone(),
             text,
             enabled,
+            focused,
             rect,
             children: Vec::new(),
         };
@@ -342,6 +349,20 @@ pub mod tests {
         // in a terminal runs a command, so it gets its own role.
         assert_eq!(role("terminal"), ("terminal", false));
         assert_eq!(role("entry"), ("field", false));
+    }
+
+    #[test]
+    fn the_focused_bit_reaches_the_node() {
+        assert!(has_state(&[1 << state::FOCUSED], state::FOCUSED));
+        assert!(!has_state(&[1 << state::ENABLED], state::FOCUSED));
+        let app = TargetBinding { pid: 3, start_time: 4 };
+        let a = Accessible {
+            role_name: "entry".into(),
+            name: "Name".into(),
+            focused: true,
+            ..Default::default()
+        };
+        assert!(to_ax(&a, app).focused);
     }
 
     #[test]

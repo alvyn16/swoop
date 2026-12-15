@@ -244,6 +244,24 @@ pub struct Point {
     pub y: f64,
 }
 
+/// Keyboard focus inside the target app, as the brain safety gate's
+/// Space/Return floor needs it: what a plain `press return` would land on.
+/// `context` is the enclosing window/dialog title. `after_cmd` is the last
+/// command the client had run when focus was read; the brain rejects reports
+/// older than its last focus-moving line, and ones arriving too soon after
+/// it (1.2 s lag), so clients re-report as frames arrive.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct AxFocus {
+    pub role: String,
+    /// Always present (the schema requires it): the element's name, "" when
+    /// it has none.
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_cmd: Option<String>,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct ClientState {
     pub held: Vec<String>,
@@ -252,6 +270,10 @@ pub struct ClientState {
     pub pointer: Point,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub drive_consent: Option<bool>,
+    /// Focused element of the target app, when the OS reports one. Absent
+    /// means nothing is focused (or the client cannot tell).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ax_focus: Option<AxFocus>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
@@ -447,6 +469,35 @@ mod tests {
         assert_eq!(serde_json::to_string(&Mode::Guide).unwrap(), "\"guide\"");
         assert_eq!(Mode::parse("guide"), Some(Mode::Guide));
         assert!(Mode::Guide.posts_nothing() && Mode::DryRun.posts_nothing() && !Mode::Background.posts_nothing());
+    }
+
+    #[test]
+    fn ax_focus_serializes_like_the_schema() {
+        // Schema: ax_focus requires role+title; absent entirely when None.
+        let none = ClientState {
+            held: vec![],
+            frontmost_app: None,
+            pointer: Point { x: 0.0, y: 0.0 },
+            drive_consent: None,
+            ax_focus: None,
+        };
+        let v = serde_json::to_value(&none).unwrap();
+        assert!(v.get("ax_focus").is_none(), "{v}");
+        let some = ClientState {
+            ax_focus: Some(AxFocus {
+                role: "field".into(),
+                title: String::new(),
+                context: None,
+                after_cmd: Some("c_000000000001".into()),
+            }),
+            ..none
+        };
+        let v = serde_json::to_value(&some).unwrap();
+        let f = &v["ax_focus"];
+        assert_eq!(f["role"], "field");
+        assert_eq!(f["title"], "", "title is always present, empty when unnamed");
+        assert_eq!(f["after_cmd"], "c_000000000001");
+        assert!(f.get("context").is_none(), "{f}");
     }
 
     #[test]

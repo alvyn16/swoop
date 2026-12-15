@@ -39,6 +39,17 @@ Our work lives in:
 Rebrand only the user-facing strings. Brain, crate names and `freefall` CLI stay
 as upstream names; forking is not a rename refactor.
 
+**One deliberate deviation (the ax_focus patch).** Plain `press return` could
+never succeed against the shipped brain (see the gate-floor finding): core's
+`ClientState` had no `ax_focus` field and no Rust client ever sent
+`client.state`. The fork therefore carries a minimal Swift-parity patch in the
+otherwise byte-identical dirs: `clients/core` (the `ax_focus` field, an
+`AxNode.focused` flag, the session deriving and sending it), `clients/linux`
+(the walk surfaces AT-SPI's FOCUSED bit), and `clients/windows` (one literal).
+It is additive and shaped exactly like the Swift app's, so it is upstreamable
+as-is; if upstream lands `ax_focus`, drop the fork's copy at the merge. Do not
+extend this deviation without recording it here the same way.
+
 ## What already exists and is reused, not rewritten
 
 | Piece | Where | State |
@@ -115,6 +126,12 @@ as upstream names; forking is not a rename refactor.
   toplevel's elements were placed at its own origin — field/button at
   screen 778,36/778,78 in the window at 768,26, and 778,455/778,497 in the one
   at 768,445. Matching is per toplevel, not per app.
+- Live plain-Return proof (`scripts/verify-return.sh`, Chromium profile it
+  spawns itself): turn 1 `type "Swoop1"` + `wait 3000`, turn 2 `press return`
+  — the form in a never-focused Chromium window submitted and its title
+  became `SUBMITTED:Swoop1 - Chromium`, with no refused command. That is the
+  `ax_focus` report clearing the gate floor. Stop during the following
+  60 s wait: 206 ms.
 - Live accessibility end-to-end (`scripts/verify-ax.sh`, app it spawns itself):
   the scripted brain's `type #1 "Ada L"`, `press return` and `press #2` reached
   a GTK4 window that never had focus — the app printed
@@ -206,28 +223,34 @@ as upstream names; forking is not a rename refactor.
   was only read between commands: `swoop stop` during a long wait did nothing
   until it finished. The listener now runs on its own thread, sets a flag, and
   the input backend sleeps in 25 ms slices that check it (measured: 104 ms).
-- **A plain `press return` cannot succeed yet, and text with a space is in the
-  same boat.** The brain this repo ships removed Return and Space from its safe
-  keys: `press return`, `press space`, and plain typed text containing a space
-  or a line break all trigger the unknown-focus floor ("the focused element is
-  unknown" — `src/freefall/safety/gate.py`, `presses_focus`), which makes the
-  verdict *confirm*. A headless client denies every confirmation by design
-  (`clients/core` runner, `ConfirmPolicy::Deny`), there is no runner hook to
-  change that, and `session.create` has no confirmations opt-out — so the brain
-  stops the task with "command failed or denied". Established live: against the
-  repo brain, `type "Swoop1"` succeeded (`c1 ok=true`, text sitting in the
-  terminal's line buffer) and the following `press return` never reached the
-  client — the task stopped with no second result. Against an older brain
-  build the same plan passed, which is how this hid until now.
-  What works today: element lines name their target, so the floor does not
-  apply — `type #N "..."` (spaces included), `focus #N`, `press #N`, and a plain
-  `press return` *after* `type #N`/`focus #N` (the brain then knows the focus).
-  Proven by `verify-ax.sh` (`ACTIVATED entry='Ada L'`). Plain text with no
-  space also passes. The real fix belongs upstream in `clients/core`: report
-  `ax_focus` in `client.state` like the Swift app does (`ClientState` has no
-  such field), and/or add a confirmations opt-out to `session.create`. Until
-  then, auto-approving confirmations from a headless client would be a safety
-  regression, so swoop does not.
+- **A plain `press return` needs the client to name the focus (fixed for
+  toolkits that disclose it).** The brain this repo ships removed Return and
+  Space from its safe keys: `press return`, `press space`, and plain typed text
+  containing a space or a line break trigger the unknown-focus floor ("the
+  focused element is unknown" — `src/freefall/safety/gate.py`,
+  `presses_focus`), verdict *confirm*; a headless client denies by design
+  (`ConfirmPolicy::Deny`, no runner hook, no `session.create` opt-out), so the
+  brain stops the task. Established live first against the unfixed client:
+  `type "Swoop1"` ok, the following `press return` never reached the client.
+  The brain-side acceptance rule for a client focus report
+  (`client_focus` in `src/freefall/server/dispatch.py`): it must arrive at
+  least 1.2 s after the last focus-moving line ran, its `after_cmd` serial
+  must be at least that line's, and within one streamed batch a report never
+  counts (`_client_stale`) — real models replan each turn, so the working
+  shape is type in one turn, Return in the next.
+  Fix carried in the fork (deviation noted at the top): `client.state` now
+  carries `ax_focus` {role, title, context, after_cmd} exactly as the schema
+  (`protocol/freefall-protocol.v1.json`) and the Swift app define it — core
+  derives it from the tree it already reads each frame and sends it while
+  focus is present. Proven live by `scripts/verify-return.sh` on Chromium.
+  **Toolkit disclosure is the remaining limit, measured:** Chromium reports
+  its focused entry while unfocused; GTK4 reports no FOCUSED node while its
+  window is unfocused (before or after receiving targeted keys) and refuses
+  `GrabFocus` there, and foot has no AT-SPI presence at all — so plain Return
+  still floors in GTK4/terminal targets, where the element idiom
+  (`type #N`, then `press return`; `press #N`) remains the way. Auto-approving
+  confirmations from a headless client was rejected throughout: it would
+  defeat the floor for the cases it exists for.
 - **Some apps report no window class.** A live `hyprctl -j clients` showed a
   real app (pid 539475) with `class: ""` — which failed a unit test asserting
   that classless means pid 0, and meant `resolve_target` skipped such windows

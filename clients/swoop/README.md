@@ -50,6 +50,7 @@ window that never has focus, and `swoop stop` ending a 60 s wait:
 
 ```sh
 clients/swoop/scripts/verify-e2e.sh
+clients/swoop/scripts/verify-return.sh   # plain press return, gate floor cleared
 ```
 
 The client string in `session.create` is `freefall-linux/swoop-0.1`, not
@@ -157,12 +158,13 @@ per node, capped at 1.5 s per call so a busy app cannot stall the client. A
 
 **One gate consequence.** Element lines name their target, so they never ask.
 A plain `press return`/`press space`, or plain typed text containing a space,
-cannot name its target: the brain's safety gate floors it as "the focused
-element is unknown", asks for confirmation, and a headless client denies by
-design — the task stops. (The core's `client.state` cannot report focus yet;
-the Swift app's can.) So type with `type #N "..."` and press Return after it, or
-press the element itself with `press #N`. Plain text without a space is fine.
-See the FORK.md finding for the evidence and the upstreamable fix.
+needs the focused element named: the gate floors it as "the focused element is
+unknown", asks, and a headless client denies by design. The client now reports
+focus in `client.state` (`ax_focus`, Swift parity) from the tree it already
+reads — where the toolkit discloses it while unfocused. Chromium does
+(plain type + plain Return proven live by `scripts/verify-return.sh`); GTK4
+does not and foot exposes no tree at all, so there the element idiom stands:
+`type #N "..."`, then `press return`, or `press #N`. See the FORK.md finding.
 
 ## Why not wtype
 

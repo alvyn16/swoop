@@ -141,6 +141,8 @@ pub fn to_ax(e: &UiaElement, start_time: &dyn Fn(u32) -> Option<u64>) -> AxNode 
         value: if e.is_password { None } else { e.value.clone() },
         enabled: e.is_enabled,
         secure: e.is_password,
+        // UIA focus is not read here yet; unknown beats guessed.
+        focused: false,
         owner: start_time(e.process_id).map(|start_time| TargetBinding {
             pid: e.process_id,
             start_time,

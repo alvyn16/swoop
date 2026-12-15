@@ -15,7 +15,7 @@ use crate::backend::{AxAction, Backends};
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
 use crate::plan::{self, Mapping};
-use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
+use crate::privacy::{self, AxNode, CaptureScope, FrameGuard, TargetBinding};
 use crate::protocol::*;
 use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
 use crate::transport::{Incoming, Transport};
@@ -77,6 +77,15 @@ pub struct Client<T: Transport> {
     pub said: Vec<String>,
     pub labels: Vec<String>,
     pub results: Vec<CommandResult>,
+    /// Keyboard focus last read from the target's tree (see `note_focus`).
+    ax_focus: Option<AxFocus>,
+    /// Whether the last `client.state` carried focus: a clearing report is
+    /// owed when focus disappears, and silence otherwise (the brain keeps
+    /// the last report, and its serial checks reject it once stale).
+    focus_sent: bool,
+    /// Last command run, named in focus reports so the brain can tell a
+    /// report read after that command from one read before it.
+    last_cmd_id: Option<String>,
 }
 
 impl<T: Transport> Client<T> {
@@ -103,6 +112,9 @@ impl<T: Transport> Client<T> {
             said: Vec::new(),
             labels: Vec::new(),
             results: Vec::new(),
+            ax_focus: None,
+            focus_sent: false,
+            last_cmd_id: None,
         }
     }
 
@@ -218,12 +230,14 @@ impl<T: Transport> Client<T> {
         }
         if let Some(target) = self.binding() {
             self.send_table(target, seq, plan.region, size)?;
+            self.send_focus_state(target)?;
         }
         Ok(true)
     }
 
     fn send_table(&mut self, target: TargetBinding, seq: u32, region: [f64; 4], size: [u32; 2]) -> Result<(), String> {
         let tree = self.b.ax.tree(target, region, size)?;
+        self.note_focus(&tree);
         let (elements, truncated) = privacy::element_table(&tree, target, size);
         if self.last_table.as_ref() == Some(&(elements.clone(), size))
             && let Some((table, _)) = self.tables.back()
@@ -319,6 +333,7 @@ impl<T: Transport> Client<T> {
                 let (elements, frame) = match (self.binding(), self.frames.back().map(|(_, m)| *m)) {
                     (Some(target), Some(m)) => {
                         let tree = self.b.ax.tree(target, m.region, m.frame)?;
+                        self.note_focus(&tree);
                         (privacy::element_table(&tree, target, m.frame).0, Some(m.frame))
                     }
                     _ => (Vec::new(), None),
@@ -343,6 +358,7 @@ impl<T: Transport> Client<T> {
     }
 
     fn execute(&mut self, c: &WireCommand) -> CommandResult {
+        self.last_cmd_id = Some(c.cmd_id.clone());
         let outcome = self.run(c);
         let at = self.now();
         match outcome {
@@ -482,6 +498,7 @@ impl<T: Transport> Client<T> {
         // Re-read: the element must still be there with the same role, name and frame.
         let m = self.frames.back().map(|(_, m)| *m).ok_or("no_frame_mapping")?;
         let tree = self.b.ax.tree(target, m.region, m.frame)?;
+        self.note_focus(&tree);
         let (now, _) = privacy::element_table(&tree, target, m.frame);
         let same = |e: &AxElement| {
             e.role == el.role
@@ -553,6 +570,31 @@ impl<T: Transport> Client<T> {
         Ok(d)
     }
 
+    /// Remember the keyboard focus in a tree just read, with the last
+    /// command run before the read. The brain rejects a report read before
+    /// its last focus-moving line and one arriving under 1.2 s after it, so
+    /// reports refresh on every frame (see `send_focus_state`).
+    fn note_focus(&mut self, roots: &[AxNode]) {
+        self.ax_focus = focused_in(roots, self.last_cmd_id.clone());
+    }
+
+    /// `client.state` after a frame, carrying the target's keyboard focus
+    /// for the gate's Space/Return floor. Sent while focus is present (the
+    /// brain only accepts a report arriving 1.2 s after its last
+    /// focus-moving line, so reports refresh with frames), once more when
+    /// focus disappears (which clears the brain's), and not otherwise.
+    /// The pointer is unknown to a headless client (0,0 placeholder; no
+    /// mode that needs a real pointer runs headless).
+    fn send_focus_state(&mut self, target: TargetBinding) -> Result<(), String> {
+        if self.ax_focus.is_none() && !self.focus_sent {
+            return Ok(());
+        }
+        let held = self.b.input.held();
+        self.send_state(held, Point { x: 0.0, y: 0.0 }, Some(target))?;
+        self.focus_sent = self.ax_focus.is_some();
+        Ok(())
+    }
+
     /// `client.state` with the pointer and held keys. `frontmost` is the
     /// frontmost app instance; only the target's name is ever sent.
     pub fn send_state(
@@ -566,14 +608,181 @@ impl<T: Transport> Client<T> {
             frontmost_app: privacy::frontmost_for_wire(frontmost, &self.cfg.scope),
             pointer,
             drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
+            ax_focus: self.ax_focus.clone(),
         };
         self.send(ev::CLIENT_STATE, &state)
     }
+}
+
+/// The focused element of a tree read, named for the gate's Space/Return
+/// floor: role and title, the enclosing window/dialog title as context, and
+/// the last command run when the tree was read. Protected text is never
+/// reported (its focus stays unknown, so the gate asks, as it should).
+fn focused_in(nodes: &[AxNode], after_cmd: Option<String>) -> Option<AxFocus> {
+    fn walk(n: &AxNode, context: Option<String>, after_cmd: &Option<String>) -> Option<AxFocus> {
+        if n.secure {
+            return None;
+        }
+        if n.focused {
+            // The schema's name chain: title, label, placeholder, id, else
+            // the nearest named ancestor (here: the window/dialog context).
+            let title = n
+                .title
+                .clone()
+                .or_else(|| n.label.clone())
+                .or_else(|| n.placeholder.clone())
+                .or_else(|| n.id.clone())
+                .or_else(|| context.clone())
+                .unwrap_or_default();
+            return Some(AxFocus {
+                role: n.role.clone(),
+                title,
+                context: context.filter(|c| Some(c) != n.title.as_ref()),
+                after_cmd: after_cmd.clone(),
+            });
+        }
+        let context = if matches!(n.role.as_str(), "window" | "dialog") {
+            n.title.clone().or(context)
+        } else {
+            context
+        };
+        n.children.iter().find_map(|c| walk(c, context.clone(), after_cmd))
+    }
+    nodes.iter().find_map(|n| walk(n, None, &after_cmd))
 }
 
 /// Exit, an error or a panic: never leave a key or button down.
 impl<T: Transport> Drop for Client<T> {
     fn drop(&mut self) {
         let _ = self.release_input();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(role: &str, title: Option<&str>) -> AxNode {
+        AxNode {
+            role: role.into(),
+            title: title.map(str::to_string),
+            enabled: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn focused_in_names_the_focused_node_and_its_window() {
+        let mut field = node("field", None);
+        field.focused = true;
+        let win = AxNode {
+            role: "window".into(),
+            title: Some("Compose".into()),
+            enabled: true,
+            children: vec![field],
+            ..Default::default()
+        };
+        let f = focused_in(&[win], Some("c_000000000007".into())).unwrap();
+        assert_eq!(f.role, "field");
+        assert_eq!(f.title, "Compose", "unnamed: nearest named ancestor");
+        assert_eq!(f.context.as_deref(), Some("Compose"));
+        assert_eq!(f.after_cmd.as_deref(), Some("c_000000000007"));
+    }
+
+    #[test]
+    fn focused_in_prefers_the_elements_own_name() {
+        let mut btn = node("button", Some("Delete selected"));
+        btn.focused = true;
+        let f = focused_in(&[btn], None).unwrap();
+        assert_eq!(f.title, "Delete selected");
+        assert_eq!(f.context, None);
+    }
+
+    #[test]
+    fn focused_in_never_reports_protected_text() {
+        let mut pw = node("field", Some("Password"));
+        pw.focused = true;
+        pw.secure = true;
+        assert!(focused_in(&[pw], None).is_none());
+    }
+
+    #[test]
+    fn focused_in_is_none_without_a_focused_node() {
+        assert!(focused_in(&[node("window", Some("Inbox"))], None).is_none());
+    }
+
+    /// An ax backend whose tree always has one focused field.
+    struct FocusAx;
+    impl crate::backend::Accessibility for FocusAx {
+        fn tree(
+            &mut self,
+            target: TargetBinding,
+            _region: [f64; 4],
+            _frame: [u32; 2],
+        ) -> Result<Vec<AxNode>, String> {
+            let mut field = node("field", Some("Name"));
+            field.focused = true;
+            field.owner = Some(target);
+            field.rect = [10, 10, 100, 20];
+            field.enabled = true;
+            Ok(vec![AxNode {
+                role: "window".into(),
+                title: Some("Compose".into()),
+                owner: Some(target),
+                enabled: true,
+                children: vec![field],
+                ..Default::default()
+            }])
+        }
+        fn act(
+            &mut self,
+            _t: TargetBinding,
+            _e: &AxElement,
+            _a: &crate::backend::AxAction,
+        ) -> Result<&'static str, String> {
+            Err("unused".into())
+        }
+    }
+
+    #[test]
+    fn a_private_frame_reports_keyboard_focus_to_the_brain() {
+        use crate::fakes;
+        use crate::transport::{Incoming, Transport, mem_pair};
+        let target = TargetBinding { pid: 4242, start_time: 1 };
+        let (client_end, mut brain) = mem_pair();
+        let (mut backends, _handles) = fakes::backends(Some(target));
+        backends.ax = Box::new(FocusAx);
+        let mut cfg = ClientConfig::new("freefall-test/0.1");
+        cfg.mode = Mode::Background;
+        cfg.scope = CaptureScope::Private {
+            display: 1,
+            binding: target,
+            name: "FixtureApp".into(),
+        };
+        let mut c = Client::new(cfg, client_end, backends);
+        // No session.created: capture_once does not need one to send frames.
+        c.session = Some("s_1".into());
+        assert!(c.capture_once().unwrap());
+        // Drain until the client.state that follows the frame and table.
+        let mut found = None;
+        for _ in 0..8 {
+            match brain.recv(Duration::from_millis(200)).unwrap() {
+                Some(Incoming::Text(t)) => {
+                    let v: serde_json::Value = serde_json::from_str(&t).unwrap();
+                    if v["type"] == ev::CLIENT_STATE {
+                        found = Some(v["data"].clone());
+                        break;
+                    }
+                }
+                Some(_) => continue,
+                None => break,
+            }
+        }
+        let data = found.expect("client.state with ax_focus");
+        assert_eq!(data["ax_focus"]["role"], "field");
+        assert_eq!(data["ax_focus"]["title"], "Name");
+        assert_eq!(data["ax_focus"]["context"], "Compose");
+        // No command has run yet, so no after_cmd is claimed.
+        assert!(data["ax_focus"].get("after_cmd").is_none(), "{data}");
     }
 }

@@ -181,6 +181,10 @@ pub struct AxNode {
     pub enabled: bool,
     /// Password or other protected text: never listed, nor anything under it.
     pub secure: bool,
+    /// The keyboard-focused element, when the OS reports one. Absent while
+    /// the target window is unfocused in toolkits that only report focus for
+    /// the active window (measured: GTK4 on Wayland; Chromium reports it).
+    pub focused: bool,
     pub owner: Option<TargetBinding>,
     pub rect: [i64; 4],
     pub children: Vec<AxNode>,
