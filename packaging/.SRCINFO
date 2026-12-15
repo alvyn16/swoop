@@ -1,0 +1,16 @@
+pkgbase = swoop
+	pkgdesc = Voice and screen computer-use agent for Omarchy (Arch + Hyprland, Wayland)
+	pkgver = 0.1.0
+	pkgrel = 1
+	url = https://github.com/alvyn16/swoop
+	arch = x86_64
+	license = MIT
+	makedepends = cargo
+	makedepends = rust
+	depends = grim
+	depends = hyprland
+	depends = at-spi2-core
+	source = swoop-0.1.0.tar.gz::https://github.com/alvyn16/swoop/archive/refs/tags/v0.1.0.tar.gz
+	sha256sums = SKIP
+
+pkgname = swoop

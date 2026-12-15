@@ -1,0 +1,30 @@
+# Maintainer: Swoop contributors
+pkgname=swoop
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Voice and screen computer-use agent for Omarchy (Arch + Hyprland, Wayland)"
+arch=('x86_64')
+url="https://github.com/alvyn16/swoop"
+license=('MIT')
+# Runtime: grim drives wlr-screencopy for capture, hyprctl (Hyprland) for
+# windows/monitors and key injection, at-spi2-core's registry for element
+# actions. The binary itself needs only libc (pure-Rust Wayland socket).
+depends=('grim' 'hyprland' 'at-spi2-core')
+makedepends=('cargo' 'rust')
+# Built from the tagged release tarball; SKIP follows the -git convention
+# (the tag is the version of record).
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+  cd "$pkgname-$pkgver"
+  cargo build --release --locked -p swoop
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+  install -Dm755 target/release/swoop "$pkgdir/usr/bin/swoop"
+  install -Dm644 assets/swoop.desktop "$pkgdir/usr/share/applications/swoop.desktop"
+  install -Dm644 assets/swoop.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/swoop.svg"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

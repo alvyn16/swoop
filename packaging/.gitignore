@@ -1,0 +1,5 @@
+# makepkg output (see PKGBUILD); the built package is proven from a staging
+# extraction, never installed system-wide by this repo's checks.
+/src/
+/pkg/
+*.pkg.tar.zst

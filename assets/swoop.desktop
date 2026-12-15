@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Swoop
+GenericName=Screen agent
+Comment=Voice and screen computer-use agent for Omarchy — this build is a terminal client; the launcher popover is slice 4
+Exec=swoop --help
+Icon=swoop
+Terminal=true
+Categories=Utility;
+Keywords=agent;automation;wayland;hyprland;accessibility;
