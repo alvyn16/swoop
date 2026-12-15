@@ -16,8 +16,10 @@ NAME` it acts in that one app, three ways:
   looking at. See [Accessibility](#accessibility).
 - **The companion overlay** (slice 4, in progress): `swoop overlay` shows a
   small theme-coloured layer-shell indicator that never takes focus or
-  keyboard, and stops cleanly on SIGTERM or `--hold-ms`. The popover and the
-  session-lifecycle wiring (show while acting) are next.
+  keyboard, and stops cleanly on SIGTERM or `--hold-ms`. An acting session
+  (`--mode background --text ...`) raises it automatically for the task's
+  life and signals it away on exit (bounded by `--seconds`; disable with
+  `SWOOP_NO_OVERLAY=1`). The popover is next.
 - **Clicks by coordinate** are still refused: Hyprland exposes no pointer
   dispatcher, and drive mode (which could use a virtual pointer) needs the
   app's consent flow.
@@ -56,6 +58,7 @@ window that never has focus, and `swoop stop` ending a 60 s wait:
 clients/swoop/scripts/verify-e2e.sh
 clients/swoop/scripts/verify-return.sh   # plain press return, gate floor cleared
 clients/swoop/scripts/verify-overlay.sh  # companion surface: visible, no focus, clean stop
+clients/swoop/scripts/verify-overlay-session.sh  # companion tracks an acting session
 ```
 
 The client string in `session.create` is `freefall-linux/swoop-0.1`, not

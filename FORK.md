@@ -93,7 +93,7 @@ extend this deviation without recording it here the same way.
 | 2 | Capture polish: change-gated, multi-monitor, Private mode | Private mode captured per window — **done**; change-gating and multi-monitor still open |
 | 3 | Act: shortcuts, text, stop key | `hl.dsp.send_shortcut` reaches the target window; shifted text types; one stop key kills a session — **done**, 42 tests, live end-to-end with a scripted brain |
 | 3b | Accessibility: AT-SPI element actions | `press #N`, `type #N` and `focus #N` act on the bound app's elements without pointer or focus — **done**, 46 tests, live end-to-end on a GTK4 window; coordinate clicks (drive mode) still refused |
-| 4 | Overlay: companion + popover + mode switch | companion surface visible, theme-aware, stops cleanly — **started**: `swoop overlay` proven live (50 tests); popover, mode switch and session-lifecycle wiring still open |
+| 4 | Overlay: companion + popover + mode switch | companion visible, theme-aware, stops cleanly, tracks the session — **started**: standalone + session-wired companion proven live (53 tests); popover and mode switch still open |
 | 5 | Voice: PTT keybind, mic -> brain, local STT | "scroll down" by voice, no key on the model |
 | 6 | Safety pass + packaging | irreversible-action gate verified; installable |
 
@@ -126,6 +126,15 @@ extend this deviation without recording it here the same way.
   toplevel's elements were placed at its own origin — field/button at
   screen 778,36/778,78 in the window at 768,26, and 778,455/778,497 in the one
   at 768,445. Matching is per toplevel, not per app.
+- Live overlay-in-session proof (`scripts/verify-overlay-session.sh`):
+  during a scripted-brain acting session the `swoop-companion` layer was up,
+  focus stayed on the user's app, and one `swoop stop` (105 ms) ended the
+  session with the companion gone in the same breath — the client signals
+  its overlay child on exit rather than waiting out the hold deadline. The
+  child is spawned only for acting tasks with text (never dry-run or a
+  connection check), bounded by `--seconds` so an orphaned companion
+  self-expires; `SWOOP_NO_OVERLAY=1` disables it. Spawn failure warns and
+  the session continues: the indicator is cosmetic, the stop socket is safety.
 - Live overlay proof (`scripts/verify-overlay.sh`, no windows spawned):
   `swoop overlay --color ff00ff` appeared at 1364,824 (160x28, top layer),
   screenshot centre pixel exactly 255,0,255, focus never moved; SIGTERM

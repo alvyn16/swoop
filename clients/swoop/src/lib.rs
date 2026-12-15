@@ -140,6 +140,66 @@ fn now() -> f64 {
         .unwrap_or(0.0)
 }
 
+/// The companion overlay for one acting session: spawned just before the
+/// task runs, stopped when it ends. Cosmetic only — a spawn failure warns
+/// and the session continues (the stop socket is the safety path, never
+/// the indicator). The child's `--hold-ms` bound (session seconds plus a
+/// grace) caps how long an orphaned companion can outlive a killed client.
+struct OverlayGuard {
+    child: Option<std::process::Child>,
+}
+
+impl OverlayGuard {
+    fn start(seconds: u64) -> OverlayGuard {
+        if std::env::var_os("SWOOP_NO_OVERLAY").is_some_and(|v| !v.is_empty()) {
+            return OverlayGuard { child: None };
+        }
+        let exe = std::env::current_exe().unwrap_or_else(|_| "swoop".into());
+        let hold_ms = seconds.saturating_mul(1000).saturating_add(5000).to_string();
+        let g = Self::spawn_prog(exe, &["overlay", "--hold-ms", &hold_ms]);
+        if let Some(child) = &g.child {
+            eprintln!("overlay: companion {} (pid {})", overlay::NAMESPACE, child.id());
+        }
+        g
+    }
+
+    fn spawn_prog(program: std::path::PathBuf, args: &[&str]) -> OverlayGuard {
+        match std::process::Command::new(&program).args(args).spawn() {
+            Ok(child) => OverlayGuard { child: Some(child) },
+            Err(e) => {
+                // `program` is our own exe in production; in tests it is the
+                // stand-in. Either way: warn, never block the session on it.
+                eprintln!("swoop: overlay companion unavailable ({e}); continuing without it");
+                OverlayGuard { child: None }
+            }
+        }
+    }
+}
+
+impl Drop for OverlayGuard {
+    fn drop(&mut self) {
+        let Some(mut child) = self.child.take() else {
+            return;
+        };
+        // SIGTERM first: the overlay destroys its surface and exits 0.
+        overlay::terminate(child.id());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => return,
+                Ok(None) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return;
+                }
+            }
+        }
+    }
+}
+
 pub fn main() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // `swoop stop` is the key binding's half of the stop channel.
@@ -278,6 +338,14 @@ pub fn main() -> i32 {
         target: bound.as_ref().map(|b| b.binding).unwrap_or(FAKE_TARGET),
         user_events: monitor,
     };
+    // The companion shows for the life of an acting task (not a connection
+    // check, not dry-run): spawned here, dropped when the run returns —
+    // including after `swoop stop` ends it.
+    let _overlay = if !a.mode.posts_nothing() && a.text.is_some() {
+        OverlayGuard::start(a.seconds)
+    } else {
+        OverlayGuard { child: None }
+    };
     // Stream lines as they happen: a task that fails half way still shows
     // which command failed and why, instead of buffering until the end.
     match run_with_output(CLIENT_NAME, &a, backends, hooks, |line| println!("{line}")) {
@@ -298,6 +366,34 @@ mod tests {
     #[test]
     fn the_client_name_declares_linux() {
         assert_eq!(freefall_client_core::protocol::platform_of(CLIENT_NAME), Some("linux"));
+    }
+
+    #[test]
+    fn a_spawned_companion_is_stopped_on_drop() {
+        // Mechanics only: `sleep` stands in for the overlay child (same
+        // spawn/SIGTERM/reap path, no compositor required).
+        let started = std::time::Instant::now();
+        {
+            let _g = OverlayGuard::spawn_prog("/usr/bin/sleep".into(), &["30"]);
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(3),
+            "drop took {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn a_companion_that_already_exited_drops_quietly() {
+        let _g = OverlayGuard::spawn_prog("/usr/bin/true".into(), &[]);
+        // Reaching here without hanging means drop handled the exited child.
+    }
+
+    #[test]
+    fn a_missing_companion_program_only_warns() {
+        let g = OverlayGuard::spawn_prog("/nonexistent/swoop-companion".into(), &[]);
+        assert!(g.child.is_none());
     }
 
     #[test]

@@ -47,6 +47,17 @@ extern "C" fn on_signal(_sig: i32) {
 
 unsafe extern "C" {
     fn signal(signum: i32, handler: *const ()) -> *const ();
+    fn kill(pid: i32, sig: i32) -> i32;
+}
+
+/// SIGTERM a process we spawned (the session's companion child). The
+/// overlay treats it as a clean stop: destroy the surface, exit 0.
+pub fn terminate(pid: u32) {
+    // SAFETY: a plain kill(2) to a pid this process spawned; the result is
+    // ignored (already-dead is fine, the caller reaps with try_wait).
+    unsafe {
+        kill(pid as i32, 15);
+    }
 }
 
 fn install_signals() {
