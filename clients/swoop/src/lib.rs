@@ -49,7 +49,7 @@ use stop::StopChannel;
 /// shortcuts from it. A name core does not recognise leaves platform unset,
 /// and the brain then assumes its own OS, which is macOS: every `press cmd+t`
 /// it plans would be a no-op here. The fork names itself in the version part.
-pub const CLIENT_NAME: &str = "freefall-linux/swoop-0.1";
+pub const CLIENT_NAME: &str = "freefall-linux/swoop-0.2";
 
 /// An app instance the session is bound to: the core's binding plus the
 /// Hyprland selector (`class:NAME`, or `pid:N` for an app with no class)
