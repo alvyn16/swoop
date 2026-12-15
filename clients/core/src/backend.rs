@@ -14,6 +14,12 @@ pub struct Frame {
     /// The process the pixels came from: Some(binding) for a Private-mode
     /// frame built only from that process's windows, None for full screen.
     pub owner: Option<TargetBinding>,
+    /// The capture found the same pixels as the previous frame for this
+    /// scope. `jpeg` is then empty and MUST be ignored: the session sends
+    /// only a heartbeat meta (changed_rect []) on the previous frame's seq
+    /// instead of re-sending an identical picture. Backends that do not
+    /// gate set this false.
+    pub unchanged: bool,
 }
 
 pub trait Capture {

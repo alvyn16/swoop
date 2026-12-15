@@ -578,6 +578,8 @@ impl Capture for X11Capture {
             width: canvas.width,
             height: canvas.height,
             owner,
+            // This backend does not gate yet: every grab is sent.
+            unchanged: false,
         })
     }
 }

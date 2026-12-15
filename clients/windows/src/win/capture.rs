@@ -303,6 +303,8 @@ impl WinCapture {
             width: img.width,
             height: img.height,
             owner,
+            // This backend does not gate yet: every grab is sent.
+            unchanged: false,
         })
     }
 }

@@ -219,6 +219,29 @@ impl<T: Transport> Client<T> {
                 .push(format!("capture stopped: {}", self.guard.tripped().unwrap_or("guard")));
             return Ok(false);
         }
+        if frame.unchanged {
+            // Change-gated heartbeat: same pixels as the last frame sent,
+            // so send only meta on that frame's seq (changed_rect [] =
+            // unchanged). The brain's ring keeps the picture it has; no
+            // table or focus report is refreshed (nothing moved).
+            if self.seq == 0 {
+                self.log
+                    .push("backend claimed an unchanged first frame; holding".into());
+                return Ok(false);
+            }
+            let meta = FrameMeta {
+                seq: self.seq,
+                width: frame.width,
+                height: frame.height,
+                display,
+                scale: frame.width as f64 / plan.region[2],
+                changed_rect: Some(Vec::new()),
+                region: plan.keep.is_some().then_some(plan.region),
+                windows: plan.windows,
+            };
+            self.send(ev::FRAME_META, &meta)?;
+            return Ok(true);
+        }
         self.seq += 1;
         let seq = self.seq;
         let size = [frame.width, frame.height];
@@ -789,6 +812,91 @@ mod tests {
             }
             other => panic!("expected input.audio.end, got {other:?}"),
         }
+    }
+
+    /// Capture stub: real frame, unchanged frame, real frame.
+    struct GateCapture {
+        calls: usize,
+    }
+    impl crate::backend::Capture for GateCapture {
+        fn displays(&self) -> Vec<DisplayInfo> {
+            vec![DisplayInfo {
+                id: 1,
+                width_pt: 800.0,
+                height_pt: 600.0,
+                scale: 1.0,
+                origin: [0.0, 0.0],
+            }]
+        }
+        fn display_bounds(&self, _d: u32) -> Option<[f64; 4]> {
+            Some([0.0, 0.0, 800.0, 600.0])
+        }
+        fn windows(&self) -> Vec<crate::privacy::WindowInfo> {
+            Vec::new()
+        }
+        fn grab(
+            &mut self,
+            _d: u32,
+            _p: &crate::privacy::CapturePlan,
+        ) -> Result<crate::backend::Frame, String> {
+            use crate::backend::Frame;
+            self.calls += 1;
+            Ok(match self.calls {
+                2 => Frame {
+                    jpeg: Vec::new(),
+                    width: 800,
+                    height: 600,
+                    owner: None,
+                    unchanged: true,
+                },
+                n => Frame {
+                    jpeg: vec![n as u8],
+                    width: 800,
+                    height: 600,
+                    owner: None,
+                    unchanged: false,
+                },
+            })
+        }
+    }
+
+    #[test]
+    fn an_unchanged_frame_sends_only_a_heartbeat_meta() {
+        use crate::fakes;
+        use crate::media;
+        use crate::transport::{Incoming, Transport, mem_pair};
+        let (client_end, mut brain) = mem_pair();
+        let (mut backends, _h) = fakes::backends(None);
+        backends.capture = Box::new(GateCapture { calls: 0 });
+        let mut c = Client::new(ClientConfig::new("freefall-test/0.1"), client_end, backends);
+        c.session = Some("s_1".into());
+        for _ in 0..3 {
+            assert!(c.capture_once().unwrap());
+        }
+        // Wire: binary, meta, meta(heartbeat), binary, meta. The heartbeat
+        // carries the first frame's seq and an empty changed_rect, and no
+        // binary frame is sent for the unchanged grab.
+        let mut seen: Vec<String> = Vec::new();
+        let mut metas: Vec<serde_json::Value> = Vec::new();
+        for _ in 0..5 {
+            match brain.recv(Duration::from_secs(1)).unwrap().expect("wire message") {
+                Incoming::Binary(b) => {
+                    let (_k, _ts, seq, _p) = media::decode(&b).unwrap();
+                    seen.push(format!("binary:{seq}"));
+                }
+                Incoming::Text(t) => {
+                    let v: serde_json::Value = serde_json::from_str(&t).unwrap();
+                    assert_eq!(v["type"], ev::FRAME_META);
+                    metas.push(v["data"].clone());
+                    seen.push(format!("meta:{}", v["data"]["seq"]));
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        assert_eq!(seen, ["binary:1", "meta:1", "meta:1", "binary:2", "meta:2"]);
+        assert_eq!(metas[1]["changed_rect"], serde_json::json!([]));
+        assert_ne!(metas[0]["changed_rect"], serde_json::json!([]));
+        assert_eq!(metas[2]["seq"], 2);
     }
 
     #[test]

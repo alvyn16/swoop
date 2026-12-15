@@ -11,6 +11,13 @@
 //! window's own rect, and `grim -T` returns physical pixels, which the core's
 //! region-to-frame mapping accounts for.
 //!
+//! Change gating: the fitted frame is hashed, and a frame identical to the
+//! previous one for the same display/region/owner is reported `unchanged`
+//! with no JPEG — core sends only a heartbeat meta on the previous frame's
+//! seq, so a static screen costs one small text event per capture instead
+//! of a full JPEG. The gate keys on exactly the pixels that would be sent
+//! (after fit), so a moved window or a new owner always counts as changed.
+//!
 //! A monitor's pixels are not points when the output is scaled: Hyprland
 //! reports the physical size and a scale, and grim follows the output scale.
 //! Whole-monitor grabs therefore use `grim -s 1` (logical pixels), which are
@@ -28,6 +35,37 @@ pub struct HyprlandCapture {
     /// The app the session is bound to, copied onto every Private frame so the
     /// core's frame guard can check who the pixels belong to.
     target: Option<TargetBinding>,
+    /// The last frame actually sent, for change gating (see module doc).
+    last_sent: Option<GateKey>,
+}
+
+/// Identity of a sent frame for gating: same display, region, owner, size
+/// and pixel hash means the next grab is a heartbeat, not a new frame.
+#[derive(Debug, Clone, PartialEq)]
+struct GateKey {
+    display: u32,
+    region_bits: [u64; 4],
+    owner: Option<(u32, u64)>,
+    width: u32,
+    height: u32,
+    hash: u64,
+}
+
+/// FNV-1a over the frame's RGB bytes. Collision risk is acceptable for a
+/// gate (a collision sends a heartbeat instead of a frame one capture
+/// late); what matters is that equal pixels always hash equal.
+fn canvas_hash(rgb: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in rgb {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x100_0000_01b3);
+    }
+    h
+}
+
+/// True when `key` is a changed frame relative to `last` (or there is none).
+fn gate_changed(last: Option<&GateKey>, key: &GateKey) -> bool {
+    last != Some(key)
 }
 
 impl HyprlandCapture {
@@ -38,7 +76,11 @@ impl HyprlandCapture {
                 return Err(format!("monitor {} reports a zero size", m.name));
             }
         }
-        Ok(HyprlandCapture { monitors, target })
+        Ok(HyprlandCapture {
+            monitors,
+            target,
+            last_sent: None,
+        })
     }
 
     fn monitor(&self, display: u32) -> Result<&hypr::Monitor, String> {
@@ -106,12 +148,32 @@ impl Capture for HyprlandCapture {
         };
         let small = canvas.fit_width(MAX_FRAME_WIDTH);
         let (width, height) = (small.width, small.height);
+        let key = GateKey {
+            display,
+            region_bits: plan.region.map(f64::to_bits),
+            owner: owner.map(|o| (o.pid, o.start_time)),
+            width,
+            height,
+            hash: canvas_hash(&small.rgb),
+        };
+        if !gate_changed(self.last_sent.as_ref(), &key) {
+            eprintln!("capture: unchanged frame held (display {display}, heartbeat only)");
+            return Ok(Frame {
+                jpeg: Vec::new(),
+                width,
+                height,
+                owner,
+                unchanged: true,
+            });
+        }
+        self.last_sent = Some(key);
         let jpeg = small.jpeg(JPEG_QUALITY)?;
         Ok(Frame {
             jpeg,
             width,
             height,
             owner,
+            unchanged: false,
         })
     }
 }
@@ -261,6 +323,35 @@ mod tests {
         let out = compose_private([0.0, 0.0, 2.0, 2.0], 2.0, &[([0.0, 0.0, 2.0, 2.0], win)]).unwrap();
         assert_eq!((out.width, out.height), (4, 4));
         assert!(out.rgb.iter().all(|b| *b == 7));
+    }
+
+    #[test]
+    fn the_hash_sees_every_pixel_and_only_pixels() {
+        let a = Canvas::new(2, 1, vec![1, 2, 3, 4, 5, 6]).unwrap();
+        let mut b = a.clone();
+        assert_eq!(canvas_hash(&a.rgb), canvas_hash(&b.rgb));
+        b.rgb[5] = 7;
+        assert_ne!(canvas_hash(&a.rgb), canvas_hash(&b.rgb));
+    }
+
+    #[test]
+    fn the_gate_holds_only_the_identical_frame() {
+        let key = |display, hash| GateKey {
+            display,
+            region_bits: [0; 4],
+            owner: None,
+            width: 800,
+            height: 600,
+            hash,
+        };
+        let first = key(1, 42);
+        assert!(gate_changed(None, &first), "first frame always sends");
+        assert!(!gate_changed(Some(&first), &first), "identical frame holds");
+        assert!(gate_changed(Some(&first), &key(1, 43)), "new pixels send");
+        assert!(gate_changed(Some(&first), &key(2, 42)), "other display sends");
+        let mut moved = first.clone();
+        moved.region_bits[0] = 1;
+        assert!(gate_changed(Some(&first), &moved), "moved region sends");
     }
 
     #[test]
