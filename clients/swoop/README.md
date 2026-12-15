@@ -31,13 +31,14 @@ NAME` it acts in that one app, three ways:
   (add `--brain URL` for a non-default brain). Opt-in because
   an uninvited popover would grab the keyboard — the companion is the only
   surface shown unasked.
-- **Clicks by coordinate** are refused in background mode: Hyprland has no
-  pointer dispatcher to target a window with, and the virtual pointer it
-  does offer (`swoop globals virtual` shows it) drives the one visible
-  cursor — drive mode only, which needs a consent flow this headless
-  client does not have. Element presses (`press #N`) are the
-  background-safe click. Evidence and the drive-slice checklist are in
-  FORK.md.
+- **Clicks by coordinate** are drive-only: Hyprland has no pointer
+  dispatcher to target a window with, and the virtual pointer it offers
+  (`swoop globals virtual`) drives the one visible cursor. Drive mode
+  therefore asks for explicit consent first (`--mode drive` prompts:
+  type DRIVE, or set `SWOOP_DRIVE_CONSENT=1`), then clicks/scrolls go
+  through that virtual pointer with buttons released on stop. Background
+  mode still refuses coordinates; `press #N` is its click. See
+  `scripts/verify-drive.sh` and the FORK.md finding.
 
 Stop is a socket, not a key grab: bind it in your Hyprland config.
 
@@ -97,6 +98,9 @@ clients/swoop/scripts/verify-overlay-session.sh  # companion tracks an acting se
 clients/swoop/scripts/verify-popover.sh  # mode switcher: keyboard, theme colours, focus back
 clients/swoop/scripts/verify-popover-session.sh  # popover chooses the mode at launch
 clients/swoop/scripts/verify-popover-keybind.sh  # bind summon + typed task field
+clients/swoop/scripts/verify-change-gated.sh # static screen: heartbeats, not JPEGs
+clients/swoop/scripts/verify-multi-monitor.sh # target on a second output still acts
+clients/swoop/scripts/verify-drive.sh   # consented drive click presses a real button
 ```
 
 The client string in `session.create` is `freefall-linux/swoop-0.1`, not

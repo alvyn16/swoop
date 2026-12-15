@@ -98,8 +98,8 @@ run real local STT. Both additive, both upstreamable the same way.
 | 3 | Act: shortcuts, text, stop key | `hl.dsp.send_shortcut` reaches the target window; shifted text types; one stop key kills a session — **done**, 42 tests, live end-to-end with a scripted brain |
 | 3b | Accessibility: AT-SPI element actions | `press #N`, `type #N` and `focus #N` act on the bound app's elements without pointer or focus — **done**, live end-to-end on a GTK4 window; coordinate clicks are drive-mode only (blocker recorded below) |
 | 4 | Overlay: companion + popover + mode switch | companion tracks the session; popover switches mode, takes a typed task (5x7 glyphs rendered), hands focus back, and is summoned by keybind at launch — **started**: all proven live (67 tests) |
-| 5 | Voice: PTT keybind, mic -> brain, local STT | "scroll down" by voice, no key on the model — **started**: one-shot voice + press/release split (`voice-start`/`voice-stop`, Hyprland bind pair) proven live (62 tests); a human-dictated live phrase (user speaks the keybind) still to be done by the user |
-| 6 | Safety pass + packaging | irreversible-action gate verified; installable — **both started**: packaging staging-proven (system install/AUR still open); safety gate re-verified live (confirm-deny + hard-deny, `verify-safety.sh`) |
+| 5 | Voice: PTT keybind, mic -> brain, local STT | "scroll down" by voice, no key on the model — **started**: one-shot voice + press/release split proven live (62 tests); human-dictated phrase **blocked on this machine's mic input** (internal mic rails at any gain — see finding) |
+| 6 | Safety pass + packaging | irreversible-action gate verified; installable — **both started**: swoop 0.2.0 installed system-wide here (AUR submission still open); safety gate re-verified live (confirm-deny + hard-deny, `verify-safety.sh`) |
 
 ## Measured on this machine
 
@@ -407,6 +407,27 @@ run real local STT. Both additive, both upstreamable the same way.
   absolute motion in output points, BTN_* codes, Held/release_all wired to
   the stop flag), and a visible-cursor verification (scratch GTK button
   pressed at known coordinates with the user watching, focus restored after).
+  **Implemented since (this session):** terminal-confirm consent (type
+  DRIVE, or `SWOOP_DRIVE_CONSENT=1`; additive core patch: `--drive-consent`
+  flag + `--point X,Y` pointer-attached text), swoop virtual-pointer drive
+  backend (motion/button/scroll with human-paced presses — sub-millisecond
+  down/up pairs measured to intermittently fail activation — and buttons
+  released via `release_all` on stop). Proven by `verify-drive.sh`:
+  refusal rc=2 -> typed DRIVE lifts it -> instant `click` at global
+  coordinates presses the GTK probe's button. Model-planned clicks cannot
+  be proofed with the fake provider (the brain refuses scripted planners
+  in drive by design); the instant path dispatches the same click line a
+  model would.
+- **This machine's microphone input rails (spoken phrase blocked).** The
+  180 s test recording taken while the user attempted a live phrase is
+  rail-to-rail square wave (most samples at full scale, -3 dBFS RMS in
+  every second) on the internal-mic port, at 86% and at 20% source gain
+  alike; whisper transcribes it as "(crowd chattering)" only — gain
+  reduction scales the interference, speech underneath is not recoverable.
+  No other input source exists (mic jack: not available). The PTT
+  machinery is proven (JFK file + live-silence segments); a human phrase
+  needs a working input (e.g. a USB/headset mic appearing as a source),
+  then `voice-start`/`voice-stop` as-is.
 - **No headless Hyprland here.** `WLR_BACKENDS=headless` reaches
   `CBackend::create() failed`, so input cannot be tested in a throwaway
   compositor; `clients/swoop/scripts/verify-input.sh` is the live check, and it
