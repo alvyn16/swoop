@@ -93,7 +93,7 @@ extend this deviation without recording it here the same way.
 | 2 | Capture polish: change-gated, multi-monitor, Private mode | Private mode captured per window — **done**; change-gating and multi-monitor still open |
 | 3 | Act: shortcuts, text, stop key | `hl.dsp.send_shortcut` reaches the target window; shifted text types; one stop key kills a session — **done**, 42 tests, live end-to-end with a scripted brain |
 | 3b | Accessibility: AT-SPI element actions | `press #N`, `type #N` and `focus #N` act on the bound app's elements without pointer or focus — **done**, 46 tests, live end-to-end on a GTK4 window; coordinate clicks (drive mode) still refused |
-| 4 | Overlay: companion + popover + mode switch | companion tracks the session; popover switches mode by keyboard and hands focus back — **started**: both proven live (55 tests); popover not yet wired into session start (standalone `swoop popover` prints the choice), task field still open |
+| 4 | Overlay: companion + popover + mode switch | companion tracks the session; popover switches mode by keyboard, hands focus back, and chooses the session mode at launch — **started**: both proven live (57 tests); task field in the popover and summon-by-keybind still open |
 | 5 | Voice: PTT keybind, mic -> brain, local STT | "scroll down" by voice, no key on the model |
 | 6 | Safety pass + packaging | irreversible-action gate verified; installable — **packaging started**: `packaging/PKGBUILD` builds `swoop-0.1.0-1` from the `v0.1.0` tag tarball, proven by staging extraction + running the staged binary; system install/AUR and the full safety re-verification still open |
 
@@ -126,6 +126,16 @@ extend this deviation without recording it here the same way.
   toplevel's elements were placed at its own origin — field/button at
   screen 778,36/778,78 in the window at 768,26, and 778,455/778,497 in the one
   at 768,445. Matching is per toplevel, not per app.
+- Live popover-at-launch proof (`scripts/verify-popover-session.sh`):
+  `swoop --summon-popover` (no `--mode`) summoned the popover before
+  connecting; choosing background there started the session in background
+  (text landed — dry-run would post nothing), the companion rode along as
+  before, and `swoop stop` took both surfaces down. Escape at the popover
+  cancelled the launch (exit 2, nothing typed, focus intact). The summon is
+  opt-in (`--summon-popover`, `SWOOP_NO_POPOVER=1` disables): an uninvited
+  popover would grab the keyboard from whatever the user is typing, which
+  is exactly what background mode promises never to do — the companion,
+  which takes no keyboard, is the only surface shown unasked.
 - Live popover proof (`scripts/verify-popover.sh`): the `swoop-popover`
   layer (304x112, top layer) rendered in theme colours (corner = theme
   background, selected segment = theme accent, sampled in a grim shot);

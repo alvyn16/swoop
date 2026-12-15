@@ -200,8 +200,52 @@ impl Drop for OverlayGuard {
     }
 }
 
+/// Remove `--summon-popover` (a swoop-level flag core's parser does not
+/// know) from the argument list. Returns whether it was present.
+fn take_flag(args: &mut Vec<String>, flag: &str) -> bool {
+    let before = args.len();
+    args.retain(|a| a != flag);
+    args.len() != before
+}
+
+/// The mode a popover child confirmed on its stdout
+/// (`popover: selected background`), if any.
+fn parse_popover_choice(stdout: &str) -> Option<freefall_client_core::protocol::Mode> {
+    stdout.lines().find_map(|l| {
+        l.strip_prefix("popover: selected ")
+            .and_then(|m| freefall_client_core::protocol::Mode::parse(m.trim()))
+    })
+}
+
+/// Summon the popover before a session starts and return the mode it
+/// confirmed. The popover holds the keyboard only because the user asked
+/// for it with `--summon-popover`; it gives focus back on the way out, and
+/// dismissal here cancels the launch instead of starting anything.
+fn choose_mode_with_popover() -> Result<freefall_client_core::protocol::Mode, String> {
+    let exe = std::env::current_exe().unwrap_or_else(|_| "swoop".into());
+    let output = std::process::Command::new(&exe)
+        .args(["popover", "--hold-ms", "120000"])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .and_then(|child| child.wait_with_output())
+        .map_err(|e| format!("cannot run the popover ({e}); pass a mode with --mode instead"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "the popover exited with {} before a mode was chosen; pass a mode with --mode instead",
+            output.status
+        ));
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    parse_popover_choice(&text).ok_or_else(|| {
+        "popover dismissed; session not started (choose a mode, or pass --mode)".to_string()
+    })
+}
+
 pub fn main() -> i32 {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // `--summon-popover` is consumed below, before the session starts; pull
+    // it out so core's flag parser never sees it.
+    let summon_popover = take_flag(&mut args, "--summon-popover");
     // `swoop stop` is the key binding's half of the stop channel.
     if args.first().map(String::as_str) == Some("stop") {
         return match stop::request_stop(&stop::path()) {
@@ -264,7 +308,7 @@ pub fn main() -> i32 {
             }
         };
     }
-    let a = match parse_args(&args) {
+    let mut a = match parse_args(&args) {
         Ok(a) => a,
         Err(e) => {
             eprintln!("{e}");
@@ -281,6 +325,25 @@ pub fn main() -> i32 {
         },
         None => None,
     };
+    // Optional mode choice at launch: the popover (which holds the keyboard
+    // only because --summon-popover asked it to) picks the session mode
+    // before anything connects. Dismissal cancels the launch outright.
+    if summon_popover && !a.fake {
+        if std::env::var_os("SWOOP_NO_POPOVER").is_some_and(|v| !v.is_empty()) {
+            eprintln!("swoop: SWOOP_NO_POPOVER is set; using --mode {}", a.mode.as_str());
+        } else {
+            match choose_mode_with_popover() {
+                Ok(mode) => {
+                    eprintln!("popover: session mode {}", mode.as_str());
+                    a.mode = mode;
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    return 2;
+                }
+            }
+        }
+    }
     // Background mode acts in one app, so it needs one: core refuses
     // `no_target_app` anyway, but saying why here is friendlier than a
     // command that comes back refused.
@@ -399,6 +462,29 @@ mod tests {
     fn a_missing_companion_program_only_warns() {
         let g = OverlayGuard::spawn_prog("/nonexistent/swoop-companion".into(), &[]);
         assert!(g.child.is_none());
+    }
+
+    #[test]
+    fn a_popovers_choice_parses_to_a_mode() {
+        use freefall_client_core::protocol::Mode;
+        assert_eq!(
+            parse_popover_choice("popover: selected background\n"),
+            Some(Mode::Background)
+        );
+        assert_eq!(
+            parse_popover_choice("noise\npopover: selected guide\n"),
+            Some(Mode::Guide)
+        );
+        assert_eq!(parse_popover_choice(""), None, "dismissal prints no choice");
+        assert_eq!(parse_popover_choice("popover: selected banana\n"), None);
+    }
+
+    #[test]
+    fn the_summon_flag_is_taken_out_of_the_args() {
+        let mut args = vec!["--brain".to_string(), "ws://x".into(), "--summon-popover".into()];
+        assert!(take_flag(&mut args, "--summon-popover"));
+        assert_eq!(args, vec!["--brain".to_string(), "ws://x".to_string()]);
+        assert!(!take_flag(&mut args, "--summon-popover"));
     }
 
     #[test]
