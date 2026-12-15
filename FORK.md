@@ -108,6 +108,10 @@ as upstream names; forking is not a rename refactor.
   Chromium with `--force-renderer-accessibility` (13 elements): 227 ms. Both
   include one `hyprctl -j clients`; each D-Bus call is capped at 1.5 s so a busy
   app cannot stall the client.
+- Two windows in one process (768x419 each, tiled one above the other): each
+  toplevel's elements were placed at its own origin — field/button at
+  screen 778,36/778,78 in the window at 768,26, and 778,455/778,497 in the one
+  at 768,445. Matching is per toplevel, not per app.
 - Live accessibility end-to-end (`scripts/verify-ax.sh`, app it spawns itself):
   the scripted brain's `type #1 "Ada"` and `press #2` reached a GTK4 window that
   never had focus — the app printed `PRESSED 1 entry='Ada'` from its own button

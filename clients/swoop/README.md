@@ -131,7 +131,8 @@ frame — every element, silently. `swoop` reads `WINDOW` extents and adds the
 toplevel's position, which Hyprland does know (`hyprctl -j clients`); an
 XWayland window is left alone because an X11 client does know its position. The
 result for the same window at `768,26`: field at `12,12` (screen `780,38`),
-button at `12,54` (screen `780,80`).
+button at `12,54` (screen `780,80`). Two windows of one process are placed
+separately, each at its own origin.
 
 Two smaller things found the same way:
 
