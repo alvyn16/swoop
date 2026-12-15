@@ -8,9 +8,11 @@ Swoop is a fork of [Freefall](https://github.com/walidboulanouar/freefall) (MIT)
 retargeted from macOS to Omarchy. The brain, the protocol and the safety gate are
 upstream's and stay mergeable; the client is new.
 
-**Status: slice 1, dry run.** It captures your screen and reports what it *would*
-click. It types and clicks nothing yet. See [FORK.md](FORK.md) for the plan and
-[clients/swoop](clients/swoop) for the client.
+**Status: slice 3.** Dry-run is the default and posts nothing. With
+`--mode background --private NAME` it acts in that one app: shortcuts through
+Hyprland's own injection, text through `wtype`, and a stop socket you bind to a
+key. Clicks are refused until slice 3b (no pointer dispatcher exists on
+Hyprland). See [FORK.md](FORK.md) and [clients/swoop](clients/swoop).
 
 ## Try it
 
@@ -45,12 +47,24 @@ freefall serve --provider openrouter:anthropic/claude-haiku-5.5
   runs as it completes, so the first click happens while the second is still
   being written.
 
+## Stopping it
+
+One key, bound in your Hyprland config:
+
+```text
+bind = SUPER, Escape, exec, /path/to/swoop stop
+```
+
+Upstream stops on Esc twice, which needs a global input hook that Wayland does
+not have. Grabbing Esc compositor-wide would take it from every app, so the
+stop is a socket instead.
+
 ## What is not built yet
 
-Acting (`wtype`, `hyprctl dispatch`, AT-SPI, a stop monitor), the overlay
-companion, and voice. `--mode background` refuses rather than pretending.
-Private mode (one app only) refuses too: Hyprland's portal will not say which
-process owns the window you pick, so a "Private" frame could contain anything.
+Clicks (slice 3b: AT-SPI element actions, or a virtual pointer in drive mode),
+the overlay companion, voice, and Private mode. Private mode refuses rather than
+pretending: Hyprland's portal will not say which process owns the window you
+pick, so a "Private" frame could contain anything.
 
 ## Permissions and privacy
 
