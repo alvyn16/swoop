@@ -27,6 +27,7 @@ pub mod input;
 pub mod keys;
 pub mod lua;
 pub mod overlay;
+pub mod voice;
 pub mod pixels;
 pub mod proc_probe;
 pub mod stop;
@@ -265,6 +266,11 @@ pub fn main() -> i32 {
     // summoned, gives focus back on dismiss.
     if args.first().map(String::as_str) == Some("popover") {
         return overlay::main_popover(&args[1..]);
+    }
+    // `swoop voice [--brain URL] [--wav FILE | --seconds N]`: dictate one
+    // phrase; the brain transcribes and plans it (dry-run: nothing posted).
+    if args.first().map(String::as_str) == Some("voice") {
+        return voice::main_voice(&args[1..]);
     }
     // `swoop type CLASS TEXT`: type into a window without focusing it. This is
     // the text half of the input path on its own, which is how

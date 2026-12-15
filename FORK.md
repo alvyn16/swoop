@@ -39,7 +39,7 @@ Our work lives in:
 Rebrand only the user-facing strings. Brain, crate names and `freefall` CLI stay
 as upstream names; forking is not a rename refactor.
 
-**One deliberate deviation (the ax_focus patch).** Plain `press return` could
+**Deliberate deviations (the ax_focus patch; the audio send patch).** Plain `press return` could
 never succeed against the shipped brain (see the gate-floor finding): core's
 `ClientState` had no `ax_focus` field and no Rust client ever sent
 `client.state`. The fork therefore carries a minimal Swift-parity patch in the
@@ -48,7 +48,11 @@ otherwise byte-identical dirs: `clients/core` (the `ax_focus` field, an
 (the walk surfaces AT-SPI's FOCUSED bit), and `clients/windows` (one literal).
 It is additive and shaped exactly like the Swift app's, so it is upstreamable
 as-is; if upstream lands `ax_focus`, drop the fork's copy at the merge. Do not
-extend this deviation without recording it here the same way.
+extend this deviation without recording it here the same way. The second,
+smaller one is slice 5's: core gained `send_audio_chunk`/`send_audio_end`
+(the wire shape already existed; no Rust client could send audio), and
+`clients/scripts/fake_brain.py` gained a `--stt` flag so the harness can
+run real local STT. Both additive, both upstreamable the same way.
 
 ## What already exists and is reused, not rewritten
 
@@ -94,7 +98,7 @@ extend this deviation without recording it here the same way.
 | 3 | Act: shortcuts, text, stop key | `hl.dsp.send_shortcut` reaches the target window; shifted text types; one stop key kills a session — **done**, 42 tests, live end-to-end with a scripted brain |
 | 3b | Accessibility: AT-SPI element actions | `press #N`, `type #N` and `focus #N` act on the bound app's elements without pointer or focus — **done**, 46 tests, live end-to-end on a GTK4 window; coordinate clicks (drive mode) still refused |
 | 4 | Overlay: companion + popover + mode switch | companion tracks the session; popover switches mode by keyboard, hands focus back, and chooses the session mode at launch — **started**: both proven live (57 tests); task field in the popover and summon-by-keybind still open |
-| 5 | Voice: PTT keybind, mic -> brain, local STT | "scroll down" by voice, no key on the model |
+| 5 | Voice: PTT keybind, mic -> brain, local STT | "scroll down" by voice, no key on the model — **started**: `swoop voice` (pw-record or `--wav`) -> brain -> whisper-local transcript -> task, proven live (60 tests); press/release keybind split still open |
 | 6 | Safety pass + packaging | irreversible-action gate verified; installable — **packaging started**: `packaging/PKGBUILD` builds `swoop-0.1.0-1` from the `v0.1.0` tag tarball, proven by staging extraction + running the staged binary; system install/AUR and the full safety re-verification still open |
 
 ## Measured on this machine
@@ -320,6 +324,16 @@ extend this deviation without recording it here the same way.
   `cargo` pacman package makepkg checks for; the PKGBUILD's declared
   depends are the truthful runtime set (grim, hyprland, at-spi2-core —
   the binary itself links only libc/libgcc).
+- Voice end-to-end (`scripts/verify-voice.sh`): whisper.cpp's JFK sample
+  through `swoop voice --wav` against the repo brain with
+  `--stt whisper-local` (whisper-server built into
+  `~/.cache/swoop-voice`, ggml-tiny.en): the transcript became the task
+  title verbatim ("...ask not what your country..."), task done, exit 0 in
+  under a second. Live mic segment: `pw-record` (PipeWire, alsa_input
+  source present) captured 1 s of room silence; the brain's speech gate
+  answered "No speech heard" and the client exited 1 with that message —
+  no hang, no empty task. The session is dry-run, so a dictated task is
+  planned and reported, not acted on, until the user runs it for real.
 - **There is no pointer dispatcher.** `hl.dsp.cursor` is only
   `{move, move_to_corner}`. A click needs a virtual pointer (which moves the
   visible cursor, so never in background mode) or an AT-SPI element action.

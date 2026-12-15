@@ -57,6 +57,14 @@ this script spawns (and, with a brain on hand, has that brain type into it):
 clients/swoop/scripts/verify-ax.sh
 ```
 
+Dictate one phrase (the brain transcribes with its configured STT —
+`whisper-local` keeps audio on this machine) and hear it become a task:
+
+```sh
+clients/swoop/scripts/verify-voice.sh
+swoop voice --seconds 3 --brain ws://127.0.0.1:8765/v1/session   # speak now
+```
+
 And the keyboard path end to end — scripted brain, private capture, text into a
 window that never has focus, and `swoop stop` ending a 60 s wait:
 

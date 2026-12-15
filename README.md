@@ -51,6 +51,7 @@ clients/swoop/scripts/verify-overlay.sh # companion surface: visible, no focus, 
 clients/swoop/scripts/verify-overlay-session.sh # companion up while acting, gone on stop
 clients/swoop/scripts/verify-popover.sh # mode-switch popover: keyboard + focus restored
 clients/swoop/scripts/verify-popover-session.sh # popover picks the mode at launch
+clients/swoop/scripts/verify-voice.sh   # dictated phrase -> whisper-local -> task
 ```
 
 With a real model, run the brain from the Python package:
