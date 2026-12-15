@@ -147,6 +147,31 @@ fn confirmations_are_denied_and_queries_never_read_other_apps() {
 }
 
 #[test]
+fn a_denied_confirmation_posts_nothing() {
+    // The refusal path end to end at the seam: the brain asks, this client
+    // (no UI) answers false, and nothing reaches the input backend.
+    let (mut c, mut brain, h) = session(Mode::Background, true);
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect("media.frame.meta");
+    brain.expect("ax.elements");
+    brain.say(
+        "confirm.request",
+        json!({"confirm_id": "k9", "cmd_id": "c9", "summary": "press return (send)", "countdown_s": 60}),
+    );
+    c.pump(T).unwrap();
+    assert_eq!(
+        brain.expect("confirm.reply"),
+        json!({"confirm_id": "k9", "approved": false})
+    );
+    assert!(
+        h.posted.borrow().is_empty(),
+        "a denied confirmation must not post input: {:?}",
+        h.posted.borrow()
+    );
+}
+
+#[test]
 fn private_background_session_acts_on_the_target_without_the_pointer() {
     let (mut c, mut brain, h) = session(Mode::Background, true);
     h.tree.borrow_mut().extend([

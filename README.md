@@ -54,6 +54,7 @@ clients/swoop/scripts/verify-popover-session.sh # popover picks the mode at laun
 clients/swoop/scripts/verify-voice.sh   # dictated phrase -> whisper-local -> task
 clients/swoop/scripts/verify-voice-ptt.sh # press/release push-to-talk split
 clients/swoop/scripts/verify-change-gated.sh # static screen held as heartbeats
+clients/swoop/scripts/verify-safety.sh  # dangerous actions denied by the gate
 ```
 
 With a real model, run the brain from the Python package:

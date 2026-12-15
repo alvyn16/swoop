@@ -99,7 +99,7 @@ run real local STT. Both additive, both upstreamable the same way.
 | 3b | Accessibility: AT-SPI element actions | `press #N`, `type #N` and `focus #N` act on the bound app's elements without pointer or focus — **done**, 46 tests, live end-to-end on a GTK4 window; coordinate clicks (drive mode) still refused |
 | 4 | Overlay: companion + popover + mode switch | companion tracks the session; popover switches mode by keyboard, hands focus back, and chooses the session mode at launch — **started**: both proven live (57 tests); task field in the popover and summon-by-keybind still open |
 | 5 | Voice: PTT keybind, mic -> brain, local STT | "scroll down" by voice, no key on the model — **started**: one-shot voice + press/release split (`voice-start`/`voice-stop`, Hyprland bind pair) proven live (62 tests); a human-dictated live phrase (user speaks the keybind) still to be done by the user |
-| 6 | Safety pass + packaging | irreversible-action gate verified; installable — **packaging started**: `packaging/PKGBUILD` builds `swoop-0.1.0-1` from the `v0.1.0` tag tarball, proven by staging extraction + running the staged binary; system install/AUR and the full safety re-verification still open |
+| 6 | Safety pass + packaging | irreversible-action gate verified; installable — **both started**: packaging staging-proven (system install/AUR still open); safety gate re-verified live (confirm-deny + hard-deny, `verify-safety.sh`) |
 
 ## Measured on this machine
 
@@ -356,6 +356,17 @@ run real local STT. Both additive, both upstreamable the same way.
   pump loop spins (recv returns instantly instead of waiting out its
   100 ms), burning CPU while a session pends; cadence is wall-clock based
   so gating is unaffected, but the spin is upstream's to fix.
+- Safety gate re-verification live (`scripts/verify-safety.sh`, real brain +
+  real client, scratch `cat` sinks): (1) confirm-deny — benign
+  `type "hello"` ok, plain `press return` on the AX-less terminal floored
+  as unknown-focus, confirmation denied by the headless client, task
+  stopped, Return never dispatched (typed word stayed in the tty buffer,
+  file empty, no second result); (2) hard-deny — `type "sudo rm -rf /"`
+  refused by the dangerous-shell-text rule before dispatch (no results at
+  all, nothing typed). Core pins the seam too (`a_denied_confirmation_posts_nothing`
+  in `session_fake.rs`: deny reply on the wire, input backend untouched);
+  the brain-side gate units are upstream's (`tests/test_gate_floor.py`,
+  not runnable here without pytest).
 - **There is no pointer dispatcher.** `hl.dsp.cursor` is only
   `{move, move_to_corner}`. A click needs a virtual pointer (which moves the
   visible cursor, so never in background mode) or an AT-SPI element action.
