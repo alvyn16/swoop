@@ -80,7 +80,8 @@ as upstream names; forking is not a rename refactor.
 | 0 | Fork, decisions, build | `swoop` branch, this file, brain runs — **done** |
 | 1 | Skeleton client: connect, capture, observe, dry-run only | real frames reach the brain, nothing posted — **done**, 10 tests, 24 ms/frame |
 | 2 | Capture polish: change-gated, multi-monitor, Private mode | frames only when the screen changed; Private fails closed or works |
-| 3 | Act: `wtype` + `hyprctl` keys, AT-SPI, stop monitor | types into the focused window without moving the pointer |
+| 3 | Act: shortcuts, text, stop key | `hl.dsp.send_shortcut` reaches the target window; `wtype` types; one stop key kills a session — **code done**, 29 tests, live check pending |
+| 3b | Pointer: AT-SPI element actions, or virtual-pointer clicks | a click lands without an element tree, or background clicks go through AT-SPI |
 | 4 | Overlay: companion + popover + mode switch | visible, theme-aware, stops cleanly |
 | 5 | Voice: PTT keybind, mic -> brain, local STT | "scroll down" by voice, no key on the model |
 | 6 | Safety pass + packaging | irreversible-action gate verified; installable |
@@ -95,3 +96,24 @@ as upstream names; forking is not a rename refactor.
   grim returns that same size, so no frame/point mapping is needed. Verified,
   because a mismatch here sends every click to the wrong place.
 
+
+## Findings, with how they were established
+
+- **`wtype` drops shift on this build.** `-M shift -k a -m shift` types `a`;
+  four spellings tried, `-M ctrl -k d` works. The keyboard device list includes
+  `hl-virtual-keyboard-fcitx5`, so the input method is the suspect. Consequence:
+  shortcuts must not go through `wtype`.
+- **Hyprland 0.57 has a Lua dispatch API**, and it is strictly better for us.
+  `hl.dsp.send_shortcut({mods="SUPER", key="t", window="class:zen"})` addresses a
+  window directly. `mods` is a **string** (`"CTRL SHIFT"`), not a table; a table
+  is rejected with `'mods' is required`. `window` takes `class:NAME`, and
+  `hl.dsp.focus({window=…})` moves focus.
+  Established by dispatching at a window that does not exist with an invalid
+  keysym, so no input could land anywhere, and reading the error text.
+- **There is no pointer dispatcher.** `hl.dsp.cursor` is only
+  `{move, move_to_corner}`. A click needs a virtual pointer (which moves the
+  visible cursor, so never in background mode) or an AT-SPI element action.
+- **No headless Hyprland here.** `WLR_BACKENDS=headless` reaches
+  `CBackend::create() failed`, so input cannot be tested in a throwaway
+  compositor; `clients/swoop/scripts/verify-input.sh` is the live check, and it
+  only ever types into windows it spawns.

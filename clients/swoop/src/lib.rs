@@ -6,23 +6,33 @@
 //! - [`hypr`] / [`capture`]: monitors and windows from `hyprctl -j`, frames
 //!   from `grim` through wlr-screencopy. No portal, so no screen-share prompt
 //!   on every run.
-//! - [`input`]: `wtype` and `hyprctl dispatch` (slice 3; refuses for now).
-//! - [`ax`]: AT-SPI (slice 3; refuses for now).
+//! - [`keys`] / [`lua`] / [`input`]: shortcuts through `hl.dsp.send_shortcut`
+//!   (targeted at a window, no focus change) and text through `wtype`.
+//! - [`stop`]: a stop socket bound to a Hyprland key, standing in for the
+//!   Esc-twice monitor that Wayland cannot provide.
+//! - [`ax`]: AT-SPI, still refused (slice 3b).
 //!
-//! Slice 1 runs dry: the brain plans, we send real frames, nothing on this
-//! machine is clicked or typed.
+//! Dry-run is the default and posts nothing. Acting needs `--private NAME`
+//! (background mode acts in one app) and a bound stop socket.
 
 pub mod ax;
 pub mod capture;
 pub mod hypr;
 pub mod input;
+pub mod keys;
+pub mod lua;
 pub mod pixels;
 pub mod proc_probe;
+pub mod stop;
+
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use freefall_client_core::backend::Backends;
 use freefall_client_core::privacy::TargetBinding;
 use freefall_client_core::runner::{Args, FAKE_TARGET, RunHooks, parse_args, run_with};
 use freefall_client_core::session::UserMonitor;
+
+use stop::StopChannel;
 
 /// `client` in session.create.
 ///
@@ -33,37 +43,50 @@ use freefall_client_core::session::UserMonitor;
 /// it plans would be a no-op here. The fork names itself in the version part.
 pub const CLIENT_NAME: &str = "freefall-linux/swoop-0.1";
 
+/// An app instance the session is bound to: the core's binding plus the
+/// window class Hyprland needs to address it.
+pub struct BoundTarget {
+    pub binding: TargetBinding,
+    pub class: String,
+}
+
 /// Shown before the first frame: what is shared, with whom, and how to stop.
 pub fn disclosure(a: &Args) -> String {
     let what = match &a.private {
         Some(name) => format!("only the windows of {name}"),
         None => "your whole screen".into(),
     };
+    let does = if a.mode.posts_nothing() {
+        "This build plans only: it clicks and types nothing.".to_string()
+    } else {
+        format!(
+            "It acts in {} only, through Hyprland's own key injection. Stop it with `swoop stop`.",
+            a.private.as_deref().unwrap_or("the target app")
+        )
+    };
     format!(
-        "Freefall is sharing {what} with the brain at {} until this run ends. \
-         This build plans only: it clicks and types nothing.",
+        "Swoop is sharing {what} with the brain at {}. {does}",
         a.brain
     )
 }
 
-/// The backends this client can offer today.
-pub fn backends() -> Result<Backends, String> {
+pub fn backends(class: Option<String>) -> Result<Backends, String> {
     Ok(Backends {
         capture: Box::new(capture::HyprlandCapture::new()?),
         ax: Box::new(ax::NoAccessibility),
-        input: Box::new(input::HyprlandInput),
+        input: Box::new(input::HyprlandInput { class }),
         probe: Box::new(proc_probe::ProcProbe),
     })
 }
 
 /// `--private NAME`: the one on-screen window whose class or process name
 /// matches. Two matches are refused (pick a class only you run), like upstream.
-pub fn resolve_target(name: &str) -> Result<TargetBinding, String> {
+pub fn resolve_target(name: &str) -> Result<BoundTarget, String> {
     let probe = proc_probe::ProcProbe;
     let wanted = name.to_ascii_lowercase();
     let mut hits: Vec<(u32, String)> = Vec::new();
     for w in hypr::windows().unwrap_or_default() {
-        if w.pid == 0 || !w.on_screen() {
+        if w.pid == 0 || !w.on_screen() || w.class.is_empty() {
             continue;
         }
         let mut names = vec![w.class.to_ascii_lowercase()];
@@ -74,12 +97,13 @@ pub fn resolve_target(name: &str) -> Result<TargetBinding, String> {
     }
     match hits.len() {
         1 => {
-            let (pid, _) = hits.remove(0);
-            Ok(TargetBinding {
+            let (pid, class) = hits.remove(0);
+            let binding = TargetBinding {
                 pid,
                 start_time: freefall_client_core::privacy::ProcessProbe::start_time(&probe, pid)
                     .ok_or_else(|| format!("process {pid} is already gone"))?,
-            })
+            };
+            Ok(BoundTarget { binding, class })
         }
         0 => Err(format!("no on-screen window matches {name:?}")),
         _ => Err(format!(
@@ -90,8 +114,25 @@ pub fn resolve_target(name: &str) -> Result<TargetBinding, String> {
     }
 }
 
+fn now() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
 pub fn main() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // `swoop stop` is the key binding's half of the stop channel.
+    if args.first().map(String::as_str) == Some("stop") {
+        return match stop::request_stop(&stop::path()) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        };
+    }
     let a = match parse_args(&args) {
         Ok(a) => a,
         Err(e) => {
@@ -99,29 +140,67 @@ pub fn main() -> i32 {
             return 2;
         }
     };
-    eprintln!("{}", disclosure(&a));
-    let target = match &a.private {
+    let bound = match &a.private {
         Some(name) => match resolve_target(name) {
-            Ok(t) => t,
+            Ok(t) => Some(t),
             Err(e) => {
                 eprintln!("{e}");
                 return 2;
             }
         },
-        None => FAKE_TARGET,
+        None => None,
     };
-    let backends = match backends() {
+    // Background mode acts in one app, so it needs one: core refuses
+    // `no_target_app` anyway, but saying why here is friendlier than a
+    // command that comes back refused.
+    if !a.mode.posts_nothing() && bound.is_none() {
+        eprintln!(
+            "{} needs a target app on Omarchy: pass --private NAME (the window class, e.g. --private zen)",
+            a.mode.as_str()
+        );
+        return 2;
+    }
+    // Acting without a way to stop is not allowed. The socket is the stop.
+    let mut stop_channel = None;
+    if !a.mode.posts_nothing() {
+        let path = stop::path();
+        match StopChannel::bind(&path) {
+            Ok(c) => stop_channel = Some(c),
+            Err(e) => {
+                eprintln!("{e}");
+                return 2;
+            }
+        }
+        let exe = std::env::current_exe()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|_| "swoop".into());
+        eprintln!(
+            "stop key: bind = SUPER, Escape, exec, {exe} stop   (then reload Hyprland)"
+        );
+    }
+    eprintln!("{}", disclosure(&a));
+
+    let backends = match backends(bound.as_ref().map(|b| b.class.clone())) {
         Ok(b) => b,
         Err(e) => {
             eprintln!("{e}");
             return 2;
         }
     };
-    // No user-input monitor yet: without one the core refuses acting modes,
-    // which is exactly right for a build that cannot act.
+    let monitor: UserMonitor = match stop_channel {
+        Some(mut channel) => Box::new(move || {
+            let n = channel.drain();
+            if n == 0 {
+                Vec::new()
+            } else {
+                StopChannel::escape_events(n, now())
+            }
+        }),
+        None => Box::new(Vec::new),
+    };
     let hooks = RunHooks {
-        target,
-        user_events: Box::new(Vec::new) as UserMonitor,
+        target: bound.as_ref().map(|b| b.binding).unwrap_or(FAKE_TARGET),
+        user_events: monitor,
     };
     match run_with(CLIENT_NAME, &a, backends, hooks) {
         Ok(lines) => {
@@ -146,5 +225,10 @@ mod tests {
     #[test]
     fn the_client_name_declares_linux() {
         assert_eq!(freefall_client_core::protocol::platform_of(CLIENT_NAME), Some("linux"));
+    }
+
+    #[test]
+    fn dry_run_does_not_post_input() {
+        assert!(freefall_client_core::protocol::Mode::DryRun.posts_nothing());
     }
 }
