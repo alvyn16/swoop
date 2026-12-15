@@ -54,9 +54,9 @@ as upstream names; forking is not a rename refactor.
 1. **Capture that needs no portal dialog.** Hyprland exposes wlr-screencopy
    (`grim` uses it) and `hyprctl`. A personal/Omarchy build can take frames
    directly, ~1-2 fps change-gated, with no screen-share consent each run.
-2. **Input that doesn't move the user's pointer.** `wtype` (virtual-keyboard) and
-   `hyprctl dispatch` for focus/keys; virtual-pointer for clicks. Drive mode
-   (real pointer) stays opt-in.
+2. **Input that doesn't move the user's pointer or focus.** `hl.dsp.send_shortcut`
+   with a window selector covers shortcuts and text; virtual-pointer for clicks.
+   Drive mode (real pointer) stays opt-in.
 3. **Overlay UI.** Companion at the action site, popover for mode + task,
    confirmation pill. See the toolkit decision below.
 4. **Voice.** Push-to-talk on a Hyprland keybind, mic -> brain (`input.audio.*`),
@@ -80,7 +80,7 @@ as upstream names; forking is not a rename refactor.
 | 0 | Fork, decisions, build | `swoop` branch, this file, brain runs — **done** |
 | 1 | Skeleton client: connect, capture, observe, dry-run only | real frames reach the brain, nothing posted — **done**, 10 tests, 24 ms/frame |
 | 2 | Capture polish: change-gated, multi-monitor, Private mode | frames only when the screen changed; Private fails closed or works |
-| 3 | Act: shortcuts, text, stop key | `hl.dsp.send_shortcut` reaches the target window; `wtype` types; one stop key kills a session — **code done**, 29 tests, live check pending |
+| 3 | Act: shortcuts, text, stop key | `hl.dsp.send_shortcut` reaches the target window; shifted text types; one stop key kills a session — **done**, 33 tests, live check passed |
 | 3b | Pointer: AT-SPI element actions, or virtual-pointer clicks | a click lands without an element tree, or background clicks go through AT-SPI |
 | 4 | Overlay: companion + popover + mode switch | visible, theme-aware, stops cleanly |
 | 5 | Voice: PTT keybind, mic -> brain, local STT | "scroll down" by voice, no key on the model |
@@ -89,9 +89,13 @@ as upstream names; forking is not a rename refactor.
 ## Measured on this machine
 
 - grim 1920x1080 PPM: 24 ms, ~6 MB, logical pixels — 1:1 with screen points.
-- `cargo build -p swoop`: clean; `cargo test`: 11 passed; clippy clean.
+- `cargo build -p swoop`: clean; `cargo test`: 33 passed; clippy clean.
 - Dry run against the scripted brain: session established, command accepted,
   nothing posted.
+- Live input check (`scripts/verify-input.sh`, windows it spawns itself):
+  Ctrl-D closed a window that did **not** have focus, and
+  `Swoop 1!_+?~ (A)` typed into another non-focused window byte for byte.
+  Both windows were torn down by PID; no close dispatch was used.
 - `hdmi`/`scale`: Hyprland reports logical size (1920x1080 at scale 1.25) and
   grim returns that same size, so no frame/point mapping is needed. Verified,
   because a mismatch here sends every click to the wrong place.
@@ -99,17 +103,35 @@ as upstream names; forking is not a rename refactor.
 
 ## Findings, with how they were established
 
-- **`wtype` drops shift on this build.** `-M shift -k a -m shift` types `a`;
-  four spellings tried, `-M ctrl -k d` works. The keyboard device list includes
-  `hl-virtual-keyboard-fcitx5`, so the input method is the suspect. Consequence:
-  shortcuts must not go through `wtype`.
+- **`wtype` is unusable for text on this build.** Uppercase, digits and
+  symbols arrive as *nothing*: `printf 'Hello 1!' | wtype -` types 0 bytes,
+  exit 0, empty stderr. Only plain lowercase survives. `-M ctrl -k d` works,
+  `-M shift -k a` types `a`, and `hl-virtual-keyboard-fcitx5` is in the device
+  list, so the input method is the suspect. Consequence: neither shortcuts nor
+  text go through `wtype`; both use Hyprland's injection.
+  Established with an unbuffered sink (`stdbuf -o0 cat > file`) and waiting for
+  the byte count, because a canonical tty holds the line until Return and a
+  buffered `cat` made early probes look empty.
 - **Hyprland 0.57 has a Lua dispatch API**, and it is strictly better for us.
   `hl.dsp.send_shortcut({mods="SUPER", key="t", window="class:zen"})` addresses a
   window directly. `mods` is a **string** (`"CTRL SHIFT"`), not a table; a table
-  is rejected with `'mods' is required`. `window` takes `class:NAME`, and
+  is rejected with `'mods' is required`. `key` is a physical key name: `1` is
+  accepted, `exclam` is rejected with `key not found`, so a shifted character is
+  `SHIFT` + its base key. `window` takes `class:NAME`, and
   `hl.dsp.focus({window=…})` moves focus.
   Established by dispatching at a window that does not exist with an invalid
   keysym, so no input could land anywhere, and reading the error text.
+- **A dispatch can carry a whole string.** `hyprctl dispatch` wraps the
+  expression in `return hl.dispatch(…)`, which accepts a Lua *function*; inside
+  it each dispatcher must be passed to `hl.dispatch` explicitly. A discarded
+  `hl.dsp.send_shortcut` silently does nothing (no "window not found" warning),
+  while `hl.dispatch(hl.dsp.send_shortcut{…})` executes. One call therefore
+  types a whole run of characters.
+- **Teardown belongs to the process, not the compositor.** A probe window per
+  run shares a class across runs, and `hl.dsp.window.close` is selector-based,
+  so it is not obvious which windows a selector catches. The verify script now
+  records the PID of every window it spawns and kills that; it composes no close
+  dispatch at all. (Symptom that led here: scratch windows closed in a group.)
 - **There is no pointer dispatcher.** `hl.dsp.cursor` is only
   `{move, move_to_corner}`. A click needs a virtual pointer (which moves the
   visible cursor, so never in background mode) or an AT-SPI element action.

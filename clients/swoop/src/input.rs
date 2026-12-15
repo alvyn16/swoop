@@ -1,21 +1,23 @@
-//! Acting on Omarchy, without moving the pointer.
+//! Acting on Omarchy, without moving the pointer or the focus.
 //!
-//! Two mechanisms, both Hyprland-native:
+//! Both mechanisms are Hyprland-native and address the target window by
+//! class, so nothing the user is doing loses focus:
 //!
-//! - **Shortcuts** go through `hl.dsp.send_shortcut` with a `class:` selector,
-//!   so they land in the target window without focusing it. This is also how
-//!   the wtype modifier bug is avoided: on this build `wtype -M shift -k a`
-//!   types a plain `a`, but Hyprland's own injection does not have the problem.
-//! - **Text** goes through `wtype`, which types into the *focused* surface.
-//!   The target is focused for the duration and focus is put back afterwards,
-//!   so the user's window does not lose focus permanently.
+//! - **Shortcuts** go through `hl.dsp.send_shortcut` with a `class:` selector.
+//! - **Text** goes through the same dispatcher, one key stroke per character:
+//!   `h`, `SHIFT 1`, `space`, and so on ([`crate::keys::text_keys`]).
+//!
+//! `wtype` is not used. On this build (wtype 0.4, Hyprland 0.57) it silently
+//! types nothing for uppercase, digits and symbols — exit 0, no stderr — so a
+//! sentence arrived as its lowercase fragments. Hyprland's injection has no
+//! such defect, and because it can target a window it does not need the
+//! focus-and-restore dance that `wtype` did.
 //!
 //! Clicks have no equivalent: Hyprland exposes no pointer dispatcher, so a
 //! click needs a virtual pointer (which moves the visible cursor, so it can
 //! never be background mode) or an AT-SPI element action. Both are slice 3b;
 //! until then a click is refused with a reason instead of approximated.
 
-use std::io::Write;
 use std::process::{Command, Stdio};
 
 use freefall_client_core::backend::Input;
@@ -25,6 +27,10 @@ use freefall_client_core::protocol::Mode;
 
 use crate::keys::{self, Action};
 use crate::lua;
+
+/// How many key strokes go into one `hyprctl` call. A single argv element is
+/// capped at 128 KiB, and each stroke is a few dozen bytes.
+const KEYS_PER_DISPATCH: usize = 500;
 
 pub struct HyprlandInput {
     /// The window class to act in, e.g. `zen`.
@@ -48,48 +54,24 @@ impl HyprlandInput {
             .output()
             .map_err(|e| format!("cannot run hyprctl: {e}"))?;
         let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        // hyprctl reports a refused dispatch on stdout with "error:"/"warning:"
-        // and still exits 0, so the text is the check, not the status.
-        if text.contains("error:") {
+        // hyprctl reports a refused dispatch on stdout and still exits 0, so
+        // the text is the check, not the status. A warning matters too: for
+        // text it means "window not found", i.e. the characters went nowhere.
+        if text.contains("error:") || text.contains("warning:") {
             return Err(format!("Hyprland refused {expr}: {text}"));
         }
         Ok(text)
     }
 
-    fn focus(selector: &str) -> Result<(), String> {
-        Self::dispatch(&lua::focus(selector))?;
-        Ok(())
+    /// Type text into the window, without focusing it.
+    pub fn type_text(&self, text: &str) -> Result<(), String> {
+        Self::type_into(&self.selector()?, text)
     }
 
-    /// The active window's selector, or None when nothing has focus.
-    fn active() -> Option<String> {
-        let json = Command::new("hyprctl")
-            .args(["-j", "activewindow"])
-            .stdin(Stdio::null())
-            .output()
-            .ok()?;
-        let v: serde_json::Value = serde_json::from_slice(&json.stdout).ok()?;
-        let addr = v.get("address")?.as_str()?;
-        (!addr.is_empty()).then(|| format!("address:{addr}"))
-    }
-
-    fn type_text(text: &str) -> Result<(), String> {
-        let mut child = Command::new("wtype")
-            .arg("-")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("cannot run wtype ({e}): install wtype"))?;
-        child
-            .stdin
-            .as_mut()
-            .ok_or("wtype stdin closed")?
-            .write_all(text.as_bytes())
-            .map_err(|e| format!("cannot write to wtype: {e}"))?;
-        let out = child.wait_with_output().map_err(|e| format!("wtype: {e}"))?;
-        if !out.status.success() {
-            return Err(format!("wtype failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    fn type_into(selector: &str, text: &str) -> Result<(), String> {
+        let keys = keys::text_keys(text)?;
+        for chunk in keys.chunks(KEYS_PER_DISPATCH) {
+            Self::dispatch(&lua::type_keys(chunk, selector))?;
         }
         Ok(())
     }
@@ -108,43 +90,18 @@ impl Input for HyprlandInput {
     ) -> Result<&'static str, String> {
         let selector = self.selector()?;
         let actions = keys::actions(events)?;
-        let needs_focus = actions.iter().any(|a| matches!(a, Action::Text(_)));
-        // Focus the target only if text has to be typed, and remember what had
-        // focus so it can be given back: stealing focus is the one thing
-        // background mode must not leave behind.
-        let previous = if needs_focus {
-            let active = Self::active();
-            Self::focus(&selector)?;
-            // wtype needs the focus to have landed before it starts typing.
-            std::thread::sleep(std::time::Duration::from_millis(60));
-            active
-        } else {
-            None
-        };
-        let mut result = Ok(());
         for action in &actions {
-            let step = match action {
-                Action::Combo { mods, key } => match Self::dispatch(&lua::send_shortcut(mods, key, &selector)) {
-                    Ok(_) => Ok(()),
-                    // A refused dispatch is a real answer from the compositor;
-                    // say what it said instead of reporting a silent success.
-                    Err(e) => Err(e),
-                },
-                Action::Text(text) => Self::type_text(text),
+            match action {
+                Action::Combo { mods, key } => {
+                    Self::dispatch(&lua::send_shortcut(mods, key, &selector))?;
+                }
+                Action::Text(text) => Self::type_into(&selector, text)?,
                 Action::Sleep(ms) => {
                     std::thread::sleep(std::time::Duration::from_millis(*ms));
-                    Ok(())
                 }
-            };
-            if let Err(e) = step {
-                result = Err(e);
-                break;
             }
         }
-        if let Some(prev) = &previous {
-            let _ = Self::focus(prev);
-        }
-        result.map(|()| match mode {
+        Ok(match mode {
             Mode::Background => "hyprland-background",
             Mode::Drive => "hyprland-drive",
             _ => "hyprland",

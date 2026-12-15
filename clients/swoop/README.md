@@ -4,15 +4,25 @@ A fork of [Freefall](https://github.com/walidboulanouar/freefall) for Omarchy:
 Arch + Hyprland, Wayland only.
 
 Slice 3 is in. Dry-run is still the default; with `--mode background --private
-NAME` it acts in that one app: shortcuts through Hyprland's own injection
-(targeted at the window, no focus change) and text through `wtype`. Clicks are
-refused — Hyprland exposes no pointer dispatcher, and a background click needs
-an AT-SPI element action, which is slice 3b.
+NAME` it acts in that one app. Shortcuts *and* text go through Hyprland's own
+`hl.dsp.send_shortcut`, addressed at the window, so neither one takes focus from
+what you are doing. Text is typed one key stroke per character
+(`keys::text_keys`), because `wtype` silently types nothing for uppercase,
+digits and symbols on this build. Clicks are refused — Hyprland exposes no
+pointer dispatcher, and a background click needs an AT-SPI element action,
+which is slice 3b.
 
 Stop is a socket, not a key grab: bind it in your Hyprland config.
 
 ```text
 bind = SUPER, Escape, exec, /path/to/swoop stop
+```
+
+Type into a window without focusing it (this is also how the live check drives
+the text path):
+
+```sh
+./clients/target/debug/swoop type zen 'hello'
 ```
 
 Verify the input path on your own session without letting it touch your apps:
@@ -65,9 +75,24 @@ memory, downscaled and JPEG-encoded before it goes on the wire.
   window. Hyprland's portal will not say which process owns the picked window,
   so a "Private" frame could contain anything. Capturing the whole screen and
   calling it Private would be a lie; `grab` returns an error instead.
-- **Acting.** `--mode background` and `drive` return an error until slice 3
-  wires `wtype` and `hyprctl dispatch`, and until a stop monitor exists. The
-  core already refuses acting modes with no stop monitor, which is the right
-  default for a build that cannot act.
+- **Acting.** `--mode background` and `drive` refuse without a target app
+  (`--private NAME`), and refuse without a bound stop socket. Those are the two
+  things that keep acting safe, so the refusal is the feature.
 - **Accessibility.** `tree`/`act` report that AT-SPI is not wired; the planner
   acts by coordinates rather than on numbers that mean nothing.
+
+## Why not wtype
+
+`wtype` is the usual answer for typing on Wayland, and it is the reason this
+fork types through Hyprland instead. Measured here (wtype 0.4, Hyprland 0.57,
+US layout): uppercase, digits and symbols arrive as **nothing** — `wtype` exits
+0 with empty stderr. `printf 'Hello 1!' | wtype -` typed zero bytes; only plain
+lowercase survived. `-M ctrl -k d` works, `-M shift -k a` types `a`, and
+`hl-virtual-keyboard-fcitx5` is in the device list, so the input method is the
+suspect.
+
+A text path that silently drops characters is worse than none: the brain would
+believe it typed a password or a path. So each character is mapped to a physical
+key and `SHIFT` where needed, and sent through the same targeted dispatcher as a
+shortcut. Anything off the US layout is refused with a reason rather than typed
+wrong (compose and IME are slice 3c).

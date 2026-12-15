@@ -42,6 +42,25 @@ pub fn send_shortcut(mods: &str, key: &str, selector: &str) -> String {
     )
 }
 
+/// Type a run of key strokes into a window, still without focusing it.
+///
+/// `hyprctl dispatch` evaluates one expression and wraps it in
+/// `return hl.dispatch(…)`, which accepts a Lua *function*. Inside such a
+/// function each dispatcher must be passed to `hl.dispatch` explicitly: its
+/// return value is otherwise discarded and nothing happens (verified — a
+/// discarded `hl.dsp.send_shortcut` at a nonexistent window produced no
+/// "window not found" warning, while the explicit form did).
+pub fn type_keys(keys: &[(String, String)], selector: &str) -> String {
+    let mut out = String::from("function()");
+    for (mods, key) in keys {
+        out.push_str(" hl.dispatch(");
+        out.push_str(&send_shortcut(mods, key, selector));
+        out.push(')');
+    }
+    out.push_str(" end");
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -53,6 +72,21 @@ mod tests {
             r#"hl.dsp.send_shortcut({mods="SUPER", key="t", window="class:zen"})"#
         );
         assert_eq!(focus("address:0x55"), r#"hl.dsp.focus({window="address:0x55"})"#);
+    }
+
+    #[test]
+    fn a_string_becomes_one_dispatch_with_every_key() {
+        let keys = [("SHIFT".to_string(), "h".to_string()), (String::new(), "i".to_string())];
+        let expr = type_keys(&keys, "class:zen");
+        assert_eq!(
+            expr,
+            concat!(
+                "function()",
+                r#" hl.dispatch(hl.dsp.send_shortcut({mods="SHIFT", key="h", window="class:zen"}))"#,
+                r#" hl.dispatch(hl.dsp.send_shortcut({mods="", key="i", window="class:zen"}))"#,
+                " end"
+            )
+        );
     }
 
     #[test]

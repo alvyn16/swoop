@@ -9,10 +9,11 @@ retargeted from macOS to Omarchy. The brain, the protocol and the safety gate ar
 upstream's and stay mergeable; the client is new.
 
 **Status: slice 3.** Dry-run is the default and posts nothing. With
-`--mode background --private NAME` it acts in that one app: shortcuts through
-Hyprland's own injection, text through `wtype`, and a stop socket you bind to a
-key. Clicks are refused until slice 3b (no pointer dispatcher exists on
-Hyprland). See [FORK.md](FORK.md) and [clients/swoop](clients/swoop).
+`--mode background --private NAME` it acts in that one app: shortcuts and text
+both through Hyprland's own injection, addressed at the window so neither takes
+focus, plus a stop socket you bind to a key. Clicks are refused until slice 3b
+(no pointer dispatcher exists on Hyprland). See [FORK.md](FORK.md) and
+[clients/swoop](clients/swoop).
 
 ## Try it
 

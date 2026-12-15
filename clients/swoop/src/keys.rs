@@ -16,8 +16,8 @@ use freefall_client_core::plan::PlannedEvent;
 pub enum Action {
     /// A shortcut, sent to the target window without focusing it.
     Combo { mods: String, key: String },
-    /// Literal text, typed into the focused surface (the target is focused
-    /// for the duration and focus is put back afterwards).
+    /// Literal text, typed as key shortcuts into the target window. It is not
+    /// focused for the duration, so nothing the user is doing is interrupted.
     Text(String),
     Sleep(u64),
 }
@@ -97,11 +97,78 @@ pub fn keysym(name: &str) -> Option<(String, &'static [&'static str])> {
     fkey.then(|| (name.to_ascii_uppercase(), NONE))
 }
 
+/// Literal text as the key strokes that type it on a US layout.
+///
+/// This exists because `wtype` is unusable here: on this build it silently
+/// types nothing for uppercase, digits and symbols (`rc=0`, no stderr), so a
+/// sentence would arrive as its lowercase fragments. Hyprland's own injection
+/// has no such defect, and `send_shortcut` can address a window directly, so
+/// each character becomes a `(mods, key)` pair and the text is typed without
+/// moving focus — the same mechanism as a shortcut, with `SHIFT` where the
+/// character needs it.
+///
+/// Characters outside the US layout are refused, not dropped: an IME or a
+/// dead-key compose needs a different path (slice 3c), and typing the wrong
+/// character is worse than saying so.
+pub fn text_keys(text: &str) -> Result<Vec<(String, String)>, String> {
+    const NONE: &[&str] = &[];
+    const SHIFT: &[&str] = &["SHIFT"];
+    let mut out = Vec::with_capacity(text.chars().count());
+    for c in text.chars() {
+        let (key, mods): (String, &[&str]) = match c {
+            'a'..='z' | '0'..='9' => (c.to_string(), NONE),
+            'A'..='Z' => (c.to_ascii_lowercase().to_string(), SHIFT),
+            ' ' => ("space".into(), NONE),
+            '\n' => ("Return".into(), NONE),
+            '\t' => ("Tab".into(), NONE),
+            '!' => ("1".into(), SHIFT),
+            '@' => ("2".into(), SHIFT),
+            '#' => ("3".into(), SHIFT),
+            '$' => ("4".into(), SHIFT),
+            '%' => ("5".into(), SHIFT),
+            '^' => ("6".into(), SHIFT),
+            '&' => ("7".into(), SHIFT),
+            '*' => ("8".into(), SHIFT),
+            '(' => ("9".into(), SHIFT),
+            ')' => ("0".into(), SHIFT),
+            '-' => ("minus".into(), NONE),
+            '_' => ("minus".into(), SHIFT),
+            '=' => ("equal".into(), NONE),
+            '+' => ("equal".into(), SHIFT),
+            '[' => ("bracketleft".into(), NONE),
+            '{' => ("bracketleft".into(), SHIFT),
+            ']' => ("bracketright".into(), NONE),
+            '}' => ("bracketright".into(), SHIFT),
+            '\\' => ("backslash".into(), NONE),
+            '|' => ("backslash".into(), SHIFT),
+            ';' => ("semicolon".into(), NONE),
+            ':' => ("semicolon".into(), SHIFT),
+            '\'' => ("apostrophe".into(), NONE),
+            '"' => ("apostrophe".into(), SHIFT),
+            ',' => ("comma".into(), NONE),
+            '<' => ("comma".into(), SHIFT),
+            '.' => ("period".into(), NONE),
+            '>' => ("period".into(), SHIFT),
+            '/' => ("slash".into(), NONE),
+            '?' => ("slash".into(), SHIFT),
+            '`' => ("grave".into(), NONE),
+            '~' => ("grave".into(), SHIFT),
+            other => {
+                return Err(format!(
+                    "cannot type {other:?} through Hyprland's key injection: it is not on a US layout (compose and IME are slice 3c)"
+                ));
+            }
+        };
+        out.push((mods.join(" "), key));
+    }
+    Ok(out)
+}
+
 /// Turn one command's events into ordered actions.
 ///
-/// Refuses a modifier held across commands (`hold control`): Hyprland and
-/// wtype inject one shortcut or one burst of text per call, and both release
-/// what they pressed when the process exits, so there is no state to hold.
+/// Refuses a modifier held across commands (`hold control`): Hyprland injects
+/// one complete shortcut per dispatch and releases what it pressed, so there
+/// is no state to hold.
 pub fn actions(events: &[PlannedEvent]) -> Result<Vec<Action>, String> {
     let mut out = Vec::new();
     let mut text = String::new();
@@ -217,6 +284,48 @@ mod tests {
                 Action::Combo { mods: String::new(), key: "Return".into() }
             ]
         );
+    }
+
+    #[test]
+    fn text_becomes_the_keys_that_type_it() {
+        // The string that broke wtype: uppercase, digits, symbols.
+        let keys = text_keys("Hi 1!_+?").unwrap();
+        let pairs: Vec<(&str, &str)> = keys.iter().map(|(m, k)| (m.as_str(), k.as_str())).collect();
+        assert_eq!(
+            pairs,
+            vec![
+                ("SHIFT", "h"),
+                ("", "i"),
+                ("", "space"),
+                ("", "1"),
+                ("SHIFT", "1"),
+                ("SHIFT", "minus"),
+                ("SHIFT", "equal"),
+                ("SHIFT", "slash"),
+            ]
+        );
+    }
+
+    #[test]
+    fn every_printable_ascii_character_can_be_typed() {
+        // A missing entry here would fail a real session on one character.
+        let all: String = (0x20u8..=0x7e).map(char::from).collect();
+        let keys = text_keys(&all).unwrap();
+        assert_eq!(keys.len(), all.chars().count());
+        // No key may be empty, and no modifier set may be unknown to Hyprland.
+        for (mods, key) in &keys {
+            assert!(!key.is_empty());
+            for m in mods.split_whitespace() {
+                assert!(["SUPER", "CTRL", "SHIFT", "ALT"].contains(&m), "{m}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_character_off_the_us_layout_is_refused_not_dropped() {
+        let e = text_keys("café").unwrap_err();
+        assert!(e.contains("cannot type 'é'"), "{e}");
+        assert!(text_keys("~`-=[]\\;',./").unwrap().len() == 12);
     }
 
     #[test]

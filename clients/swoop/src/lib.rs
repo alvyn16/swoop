@@ -6,8 +6,9 @@
 //! - [`hypr`] / [`capture`]: monitors and windows from `hyprctl -j`, frames
 //!   from `grim` through wlr-screencopy. No portal, so no screen-share prompt
 //!   on every run.
-//! - [`keys`] / [`lua`] / [`input`]: shortcuts through `hl.dsp.send_shortcut`
-//!   (targeted at a window, no focus change) and text through `wtype`.
+//! - [`keys`] / [`lua`] / [`input`]: shortcuts *and* text through
+//!   `hl.dsp.send_shortcut`, targeted at a window, no focus change. `wtype` is
+//!   not used: it silently drops uppercase, digits and symbols on this build.
 //! - [`stop`]: a stop socket bound to a Hyprland key, standing in for the
 //!   Esc-twice monitor that Wayland cannot provide.
 //! - [`ax`]: AT-SPI, still refused (slice 3b).
@@ -130,6 +131,27 @@ pub fn main() -> i32 {
             Err(e) => {
                 eprintln!("{e}");
                 1
+            }
+        };
+    }
+    // `swoop type CLASS TEXT`: type into a window without focusing it. This is
+    // the text half of the input path on its own, which is how
+    // scripts/verify-input.sh checks it against a real window.
+    if args.first().map(String::as_str) == Some("type") {
+        return match args.as_slice() {
+            [_, class, text, ..] => {
+                let input = input::HyprlandInput { class: Some(class.clone()) };
+                match input.type_text(text) {
+                    Ok(()) => 0,
+                    Err(e) => {
+                        eprintln!("{e}");
+                        1
+                    }
+                }
+            }
+            _ => {
+                eprintln!("usage: swoop type CLASS TEXT");
+                2
             }
         };
     }
