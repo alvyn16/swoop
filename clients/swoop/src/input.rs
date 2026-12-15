@@ -36,8 +36,9 @@ use crate::lua;
 const KEYS_PER_DISPATCH: usize = 500;
 
 pub struct HyprlandInput {
-    /// The window class to act in, e.g. `zen`.
-    pub class: Option<String>,
+    /// The Hyprland window selector to act in: `class:zen`, or `pid:1234`
+    /// for an app that reports no class (some do; measured live).
+    pub selector: Option<String>,
     /// Set by the stop socket. Checked between actions and while sleeping, so
     /// a stop does not have to wait for a `wait 5000` to finish.
     pub stop: Option<Arc<AtomicBool>>,
@@ -49,10 +50,19 @@ const STOPPED: &str = "bad_command: stopped by the user";
 
 impl HyprlandInput {
     fn selector(&self) -> Result<String, String> {
-        self.class
-            .as_ref()
-            .map(|c| format!("class:{c}"))
+        self.selector
+            .clone()
             .ok_or_else(|| "no target app: acting needs --private NAME on Omarchy".to_string())
+    }
+
+    /// A selector for a bare NAME (`swoop type zen ...`): a window class,
+    /// unless it already carries a `class:`/`pid:` prefix.
+    pub fn selector_for(name: &str) -> String {
+        if name.starts_with("class:") || name.starts_with("pid:") {
+            name.to_string()
+        } else {
+            format!("class:{name}")
+        }
     }
 
     /// `hyprctl dispatch <lua>`. The expression is one argv element, never a
@@ -148,7 +158,7 @@ mod tests {
 
     #[test]
     fn acting_without_a_target_says_what_is_missing() {
-        let mut i = HyprlandInput { class: None, stop: None };
+        let mut i = HyprlandInput { selector: None, stop: None };
         let e = i
             .post(
                 &[PlannedEvent::KeyDown { key: "a".into() }],
@@ -161,7 +171,11 @@ mod tests {
 
     #[test]
     fn the_window_class_becomes_a_selector() {
-        let i = HyprlandInput { class: Some("zen".into()), stop: None };
+        // A bare name is a class; a classless app is addressed by pid.
+        assert_eq!(HyprlandInput::selector_for("zen"), "class:zen");
+        assert_eq!(HyprlandInput::selector_for("class:zen"), "class:zen");
+        assert_eq!(HyprlandInput::selector_for("pid:1234"), "pid:1234");
+        let i = HyprlandInput { selector: Some("class:zen".into()), stop: None };
         assert_eq!(i.selector().unwrap(), "class:zen");
     }
 
@@ -190,7 +204,7 @@ mod tests {
     #[test]
     fn a_stop_before_a_command_posts_nothing() {
         let mut i = HyprlandInput {
-            class: Some("a-window-that-does-not-exist".into()),
+            selector: Some("class:a-window-that-does-not-exist".into()),
             stop: Some(Arc::new(AtomicBool::new(true))),
         };
         let e = i
@@ -205,10 +219,21 @@ mod tests {
 
     #[test]
     fn the_class_resolver_matches_what_hyprctl_reports() {
-        // Sanity: the class we put in the selector is the one hyprctl shows.
+        // Sanity: each live window takes the selector its own fields imply.
+        // A window with a class is addressed by it; a classless one (some apps
+        // report a pid and no class at all — measured live) by pid. The false
+        // assumption this replaces: that classless means pid 0.
         if let Ok(windows) = hypr::windows() {
-            for w in windows {
-                assert!(!w.class.is_empty() || w.pid == 0);
+            for w in &windows {
+                let sel = if w.class.is_empty() {
+                    (w.pid != 0).then(|| format!("pid:{}", w.pid))
+                } else {
+                    Some(format!("class:{}", w.class))
+                };
+                if let Some(sel) = sel {
+                    let i = HyprlandInput { selector: Some(sel.clone()), stop: None };
+                    assert_eq!(i.selector().unwrap(), sel);
+                }
             }
         }
     }

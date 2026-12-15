@@ -96,10 +96,13 @@ as upstream names; forking is not a rename refactor.
   Ctrl-D closed a window that did **not** have focus, and
   `Swoop 1!_+?~ (A)` typed into another non-focused window byte for byte.
   Both windows were torn down by PID; no close dispatch was used.
-- Live end-to-end (scripted brain, real client, background mode, private
-  capture): session created, the brain's `type "Swoop1"` and `press return`
-  landed in the target window while focus stayed on another app, and one
-  `swoop stop` ended the session in **104 ms** during a 60 s `wait`.
+- Live keyboard end-to-end (`scripts/verify-e2e.sh`, scripted brain, real
+  client, background mode, private capture): the brain's `type "Swoop1"`
+  landed in a terminal that never had focus, and one `swoop stop` ended the
+  session in **105 ms** during a 60 s `wait`. (An earlier run of this check
+  also pressed Return and passed — against a brain build where Return was a
+  safe key. The brain this repo ships floors a plain Return instead; see the
+  gate-floor finding. The Return path is now proven through `verify-ax.sh`.)
 - A scaled output (1920x1080 at 1.25, so 1536x864 in points) initially made
   every grab refuse: Hyprland reports physical size and scale, and grim follows
   the output scale. Whole-monitor grabs use `grim -s 1`; Private frames are
@@ -113,9 +116,10 @@ as upstream names; forking is not a rename refactor.
   screen 778,36/778,78 in the window at 768,26, and 778,455/778,497 in the one
   at 768,445. Matching is per toplevel, not per app.
 - Live accessibility end-to-end (`scripts/verify-ax.sh`, app it spawns itself):
-  the scripted brain's `type #1 "Ada"` and `press #2` reached a GTK4 window that
-  never had focus — the app printed `PRESSED 1 entry='Ada'` from its own button
-  handler — and focus stayed on T3Code. `swoop stop` then ended the session.
+  the scripted brain's `type #1 "Ada L"`, `press return` and `press #2` reached
+  a GTK4 window that never had focus — the app printed
+  `ACTIVATED entry='Ada L'` and `PRESSED 1 entry='Ada L'` from its own handlers
+  — and focus stayed on the user's app. `swoop stop` then ended the session.
 
 
 ## Findings, with how they were established
@@ -202,6 +206,40 @@ as upstream names; forking is not a rename refactor.
   was only read between commands: `swoop stop` during a long wait did nothing
   until it finished. The listener now runs on its own thread, sets a flag, and
   the input backend sleeps in 25 ms slices that check it (measured: 104 ms).
+- **A plain `press return` cannot succeed yet, and text with a space is in the
+  same boat.** The brain this repo ships removed Return and Space from its safe
+  keys: `press return`, `press space`, and plain typed text containing a space
+  or a line break all trigger the unknown-focus floor ("the focused element is
+  unknown" — `src/freefall/safety/gate.py`, `presses_focus`), which makes the
+  verdict *confirm*. A headless client denies every confirmation by design
+  (`clients/core` runner, `ConfirmPolicy::Deny`), there is no runner hook to
+  change that, and `session.create` has no confirmations opt-out — so the brain
+  stops the task with "command failed or denied". Established live: against the
+  repo brain, `type "Swoop1"` succeeded (`c1 ok=true`, text sitting in the
+  terminal's line buffer) and the following `press return` never reached the
+  client — the task stopped with no second result. Against an older brain
+  build the same plan passed, which is how this hid until now.
+  What works today: element lines name their target, so the floor does not
+  apply — `type #N "..."` (spaces included), `focus #N`, `press #N`, and a plain
+  `press return` *after* `type #N`/`focus #N` (the brain then knows the focus).
+  Proven by `verify-ax.sh` (`ACTIVATED entry='Ada L'`). Plain text with no
+  space also passes. The real fix belongs upstream in `clients/core`: report
+  `ax_focus` in `client.state` like the Swift app does (`ClientState` has no
+  such field), and/or add a confirmations opt-out to `session.create`. Until
+  then, auto-approving confirmations from a headless client would be a safety
+  regression, so swoop does not.
+- **Some apps report no window class.** A live `hyprctl -j clients` showed a
+  real app (pid 539475) with `class: ""` — which failed a unit test asserting
+  that classless means pid 0, and meant `resolve_target` skipped such windows
+  entirely: their process name could never match `--private`. Hyprland's
+  injection accepts a `pid:N` selector exactly like `class:NAME` (bogus
+  selectors for both answer "window not found"; a Ctrl-D delivered by
+  `pid:N` to a never-focused scratch window exited its process). The resolver
+  now keeps classless windows, matches them by process name, and addresses
+  them by pid; capture and AT-SPI already keyed on pid. A classless window is
+  not reproducible with GTK4 (it defaults the class to "GTK Application"), so
+  the pid delivery is proven at the Hyprland level and the selector logic by
+  unit test, not end-to-end on that app.
 - **There is no pointer dispatcher.** `hl.dsp.cursor` is only
   `{move, move_to_corner}`. A click needs a virtual pointer (which moves the
   visible cursor, so never in background mode) or an AT-SPI element action.

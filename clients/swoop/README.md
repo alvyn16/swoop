@@ -45,6 +45,13 @@ this script spawns (and, with a brain on hand, has that brain type into it):
 clients/swoop/scripts/verify-ax.sh
 ```
 
+And the keyboard path end to end — scripted brain, private capture, text into a
+window that never has focus, and `swoop stop` ending a 60 s wait:
+
+```sh
+clients/swoop/scripts/verify-e2e.sh
+```
+
 The client string in `session.create` is `freefall-linux/swoop-0.1`, not
 `swoop/0.1`: core's `platform_of` reads the part before the slash to declare
 `platform: "linux"`, and the brain picks its keyboard dialect (`ctrl` vs `cmd`)
@@ -147,6 +154,15 @@ Two smaller things found the same way:
 Reading a tree is not free: one `hyprctl -j clients` plus several D-Bus calls
 per node, capped at 1.5 s per call so a busy app cannot stall the client. A
 13-element Chromium window took 227 ms; the GTK4 probe, 4 elements, 30 ms.
+
+**One gate consequence.** Element lines name their target, so they never ask.
+A plain `press return`/`press space`, or plain typed text containing a space,
+cannot name its target: the brain's safety gate floors it as "the focused
+element is unknown", asks for confirmation, and a headless client denies by
+design — the task stops. (The core's `client.state` cannot report focus yet;
+the Swift app's can.) So type with `type #N "..."` and press Return after it, or
+press the element itself with `press #N`. Plain text without a space is fine.
+See the FORK.md finding for the evidence and the upstreamable fix.
 
 ## Why not wtype
 

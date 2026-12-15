@@ -29,6 +29,15 @@ python clients/scripts/fake_brain.py --data-dir /tmp/swoop-brain
   --text "scroll down" --seconds 10
 ```
 
+Check the acting paths live, on windows the scripts spawn themselves (focus is
+given back, teardown is by PID, nothing of yours is touched):
+
+```sh
+clients/swoop/scripts/verify-input.sh   # shortcuts + shifted text, no focus
+clients/swoop/scripts/verify-ax.sh      # AT-SPI elements, Return, press
+clients/swoop/scripts/verify-e2e.sh     # scripted brain -> keyboard -> stop
+```
+
 With a real model, run the brain from the Python package:
 
 ```sh

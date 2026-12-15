@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """A tiny GTK4 app for the accessibility check: one entry, one button, a label.
 
-It prints `PRESSED <n> entry=<text>` whenever the button is pressed, so a test
-can tell a real accessibility action (an Action/EditableText call on the
-object) apart from a screenshot with a button drawn on it. GTK4 is what Omarchy
-apps use (Nautilus, Text Editor, Settings) and it exposes an AT-SPI tree without
-any extra bridge.
+It prints `PRESSED <n> entry=<text>` whenever the button is pressed and
+`ACTIVATED entry=<text>` when Return reaches the entry, so a test can tell a
+real accessibility action (an Action/EditableText call on the object, or a key
+delivered to the focused element) apart from a screenshot with a button drawn
+on it. GTK4 is what Omarchy apps use (Nautilus, Text Editor, Settings) and it
+exposes an AT-SPI tree without any extra bridge.
 
 Run it with `scripts/verify-ax.sh`; it is not part of the client.
 """
@@ -29,6 +30,7 @@ class Probe(Gtk.Application):
         box.set_margin_end(12)
         self.entry = Gtk.Entry()
         self.entry.set_placeholder_text("name")
+        self.entry.connect("activate", self.on_activate)
         go = Gtk.Button(label="Go")
         go.connect("clicked", self.on_go)
         self.label = Gtk.Label(label="idle")
@@ -39,6 +41,9 @@ class Probe(Gtk.Application):
         w.set_default_size(320, 160)
         w.present()
         print("READY", flush=True)
+
+    def on_activate(self, _entry):
+        print(f"ACTIVATED entry={self.entry.get_text()!r}", flush=True)
 
     def on_go(self, _button):
         self.presses += 1

@@ -48,10 +48,11 @@ use stop::StopChannel;
 pub const CLIENT_NAME: &str = "freefall-linux/swoop-0.1";
 
 /// An app instance the session is bound to: the core's binding plus the
-/// window class Hyprland needs to address it.
+/// Hyprland selector (`class:NAME`, or `pid:N` for an app with no class)
+/// the input backend addresses.
 pub struct BoundTarget {
     pub binding: TargetBinding,
-    pub class: String,
+    pub selector: String,
 }
 
 /// Shown before the first frame: what is shared, with whom, and how to stop.
@@ -75,43 +76,50 @@ pub fn disclosure(a: &Args) -> String {
 }
 
 pub fn backends(
-    class: Option<String>,
+    selector: Option<String>,
     target: Option<TargetBinding>,
     stop: Option<std::sync::Arc<AtomicBool>>,
 ) -> Result<Backends, String> {
     Ok(Backends {
         capture: Box::new(capture::HyprlandCapture::new(target)?),
         ax: Box::new(ax::OmarchyAx::new()),
-        input: Box::new(input::HyprlandInput { class, stop }),
+        input: Box::new(input::HyprlandInput { selector, stop }),
         probe: Box::new(proc_probe::ProcProbe),
     })
 }
 
 /// `--private NAME`: the one on-screen window whose class or process name
 /// matches. Two matches are refused (pick a class only you run), like upstream.
+/// A window with no class (some apps report none) matches by process name and
+/// is addressed by `pid:`, which Hyprland's injection accepts like `class:`.
 pub fn resolve_target(name: &str) -> Result<BoundTarget, String> {
     let probe = proc_probe::ProcProbe;
     let wanted = name.to_ascii_lowercase();
     let mut hits: Vec<(u32, String)> = Vec::new();
     for w in hypr::windows().unwrap_or_default() {
-        if w.pid == 0 || !w.on_screen() || w.class.is_empty() {
+        if w.pid == 0 || !w.on_screen() {
             continue;
         }
         let mut names = vec![w.class.to_ascii_lowercase()];
         names.extend(proc_probe::names(w.pid).into_iter().map(|n| n.to_ascii_lowercase()));
         if names.iter().any(|n| n.contains(&wanted)) && !hits.iter().any(|(p, _)| *p == w.pid) {
-            hits.push((w.pid, w.class.clone()));
+            let selector = if w.class.is_empty() {
+                format!("pid:{}", w.pid)
+            } else {
+                format!("class:{}", w.class)
+            };
+            hits.push((w.pid, selector));
         }
     }
     match hits.len() {
         1 => {
-            let (pid, class) = hits.remove(0);
+            let (pid, selector) = hits.remove(0);
             let binding = TargetBinding {
                 pid,
                 start_time: freefall_client_core::privacy::ProcessProbe::start_time(&probe, pid)
                     .ok_or_else(|| format!("process {pid} is already gone"))?,
             };
-            Ok(BoundTarget { binding, class })
+            Ok(BoundTarget { binding, selector })
         }
         0 => Err(format!("no on-screen window matches {name:?}")),
         _ => Err(format!(
@@ -147,7 +155,10 @@ pub fn main() -> i32 {
     if args.first().map(String::as_str) == Some("type") {
         return match args.as_slice() {
             [_, class, text, ..] => {
-                let input = input::HyprlandInput { class: Some(class.clone()), stop: None };
+                let input = input::HyprlandInput {
+                    selector: Some(input::HyprlandInput::selector_for(class)),
+                    stop: None,
+                };
                 match input.type_text(text) {
                     Ok(()) => 0,
                     Err(e) => {
@@ -202,7 +213,7 @@ pub fn main() -> i32 {
     // command that comes back refused.
     if !a.mode.posts_nothing() && bound.is_none() {
         eprintln!(
-            "{} needs a target app on Omarchy: pass --private NAME (the window class, e.g. --private zen)",
+            "{} needs a target app on Omarchy: pass --private NAME (a window class or process name, e.g. --private zen)",
             a.mode.as_str()
         );
         return 2;
@@ -234,7 +245,7 @@ pub fn main() -> i32 {
     eprintln!("{}", disclosure(&a));
 
     let backends = match backends(
-        bound.as_ref().map(|b| b.class.clone()),
+        bound.as_ref().map(|b| b.selector.clone()),
         bound.as_ref().map(|b| b.binding),
         stop_flag,
     ) {

@@ -7,8 +7,10 @@
 #    every element would be dropped as outside the frame and this check would
 #    find nothing.
 # 2. When a Python with `websockets` is available, a scripted brain types into
-#    the app's field and presses its button through AT-SPI. No pointer, no
-#    focus: the app never has focus while it is acted on.
+#    the app's field (with a space, which plain text may not), presses Return
+#    (which the gate only allows once an element line has named the focus),
+#    and presses its button through AT-SPI. No pointer, no focus: the app
+#    never has focus while it is acted on.
 #
 # The app is killed by PID; focus is given back to whatever had it. No window
 # is ever closed through the compositor (a selector-based close could catch
@@ -72,7 +74,7 @@ else
   echo "  FAIL  the entry is at ${1:-?},${2:-?}: extents were not translated"; FAIL=1
 fi
 
-echo "== 2. a scripted brain types into the field and presses Go (no pointer, no focus)"
+echo "== 2. a scripted brain types (with a space), presses Return, presses Go (no pointer, no focus)"
 PY=${SWOOP_PYTHON:-}
 if [ -z "$PY" ]; then
   if python3 -c "import websockets" 2>/dev/null; then PY=python3; fi
@@ -80,7 +82,7 @@ fi
 if [ -z "$PY" ]; then
   echo "  SKIP  no Python with websockets (set SWOOP_PYTHON); the brain half was not run"
 else
-  printf 'type #1 "Ada"\nwait 300\npress #2\nwait 600\ndone "typed and pressed"\n' > "$DIR/script.txt"
+  printf 'type #1 "Ada L"\npress return\nwait 300\npress #2\nwait 600\ndone "typed, returned, pressed"\n' > "$DIR/script.txt"
   mkfifo "$DIR/stdin"
   exec 3<>"$DIR/stdin"
   FREEFALL_FAKE_SCRIPT_FILE=$DIR/script.txt PYTHONPATH=$ROOT/src \
@@ -97,7 +99,7 @@ else
     echo "  SKIP  the brain did not start: $(tail -2 "$DIR/brain.err")"
   else
     "$BIN" --brain "ws://127.0.0.1:$PORT/v1/session" --mode background \
-      --private "$CLASS" --text "type into the field and press Go" --seconds 30 \
+      --private "$CLASS" --text "type into the field, press return, press Go" --seconds 30 \
       > "$DIR/client.out" 2> "$DIR/client.err" &
     CLIENT=$!
     PIDS+=("$CLIENT")
@@ -105,8 +107,8 @@ else
       grep -qF "PRESSED" "$DIR/out.txt" 2>/dev/null && break
       sleep 0.1
     done
-    if grep -qF "PRESSED 1 entry='Ada'" "$DIR/out.txt"; then
-      echo "  PASS  the button's own handler ran with the text the brain typed"
+    if grep -qF "ACTIVATED entry='Ada L'" "$DIR/out.txt" && grep -qF "PRESSED 1 entry='Ada L'" "$DIR/out.txt"; then
+      echo "  PASS  Return activated the entry, then the button's own handler ran with the typed text"
     else
       echo "  FAIL  app output: $(tr '\n' '|' < "$DIR/out.txt")"; FAIL=1
       sed 's/^/    client: /' "$DIR/client.err"
