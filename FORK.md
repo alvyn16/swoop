@@ -93,7 +93,7 @@ extend this deviation without recording it here the same way.
 | 2 | Capture polish: change-gated, multi-monitor, Private mode | Private mode captured per window — **done**; change-gating and multi-monitor still open |
 | 3 | Act: shortcuts, text, stop key | `hl.dsp.send_shortcut` reaches the target window; shifted text types; one stop key kills a session — **done**, 42 tests, live end-to-end with a scripted brain |
 | 3b | Accessibility: AT-SPI element actions | `press #N`, `type #N` and `focus #N` act on the bound app's elements without pointer or focus — **done**, 46 tests, live end-to-end on a GTK4 window; coordinate clicks (drive mode) still refused |
-| 4 | Overlay: companion + popover + mode switch | companion visible, theme-aware, stops cleanly, tracks the session — **started**: standalone + session-wired companion proven live (53 tests); popover and mode switch still open |
+| 4 | Overlay: companion + popover + mode switch | companion tracks the session; popover switches mode by keyboard and hands focus back — **started**: both proven live (55 tests); popover not yet wired into session start (standalone `swoop popover` prints the choice), task field still open |
 | 5 | Voice: PTT keybind, mic -> brain, local STT | "scroll down" by voice, no key on the model |
 | 6 | Safety pass + packaging | irreversible-action gate verified; installable — **packaging started**: `packaging/PKGBUILD` builds `swoop-0.1.0-1` from the `v0.1.0` tag tarball, proven by staging extraction + running the staged binary; system install/AUR and the full safety re-verification still open |
 
@@ -126,6 +126,16 @@ extend this deviation without recording it here the same way.
   toplevel's elements were placed at its own origin — field/button at
   screen 778,36/778,78 in the window at 768,26, and 778,455/778,497 in the one
   at 768,445. Matching is per toplevel, not per app.
+- Live popover proof (`scripts/verify-popover.sh`): the `swoop-popover`
+  layer (304x112, top layer) rendered in theme colours (corner = theme
+  background, selected segment = theme accent, sampled in a grim shot);
+  window-less key injection reached it (`2` moved the selection, screenshot
+  agreeing after a re-attach fix — damage+commit without re-attach presents
+  the stale texture); Escape dismissed with exit 0 and focus restored to
+  the exact prior window address; a second summon confirmed `guide` on
+  stdout the same way. Hyprland reports the user's window as activewindow
+  throughout the summon; the explicit refocus on dismiss is belt-and-braces
+  for focus models where destroying the surface drops focus elsewhere.
 - Live overlay-in-session proof (`scripts/verify-overlay-session.sh`):
   during a scripted-brain acting session the `swoop-companion` layer was up,
   focus stayed on the user's app, and one `swoop stop` (105 ms) ended the

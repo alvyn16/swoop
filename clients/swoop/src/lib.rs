@@ -217,6 +217,11 @@ pub fn main() -> i32 {
     if args.first().map(String::as_str) == Some("overlay") {
         return overlay::main_overlay(&args[1..]);
     }
+    // `swoop popover [--hold-ms N]`: mode switcher; takes the keyboard while
+    // summoned, gives focus back on dismiss.
+    if args.first().map(String::as_str) == Some("popover") {
+        return overlay::main_popover(&args[1..]);
+    }
     // `swoop type CLASS TEXT`: type into a window without focusing it. This is
     // the text half of the input path on its own, which is how
     // scripts/verify-input.sh checks it against a real window.

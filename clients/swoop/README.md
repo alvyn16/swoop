@@ -19,7 +19,10 @@ NAME` it acts in that one app, three ways:
   keyboard, and stops cleanly on SIGTERM or `--hold-ms`. An acting session
   (`--mode background --text ...`) raises it automatically for the task's
   life and signals it away on exit (bounded by `--seconds`; disable with
-  `SWOOP_NO_OVERLAY=1`). The popover is next.
+  `SWOOP_NO_OVERLAY=1`). `swoop popover` summons a keyboard-interactive
+  mode switcher (1/2/3 or arrows, Enter confirms to stdout, Esc dismisses);
+  it holds the keyboard while up and gives focus back on dismissal. Wiring
+  it into session start is next.
 - **Clicks by coordinate** are still refused: Hyprland exposes no pointer
   dispatcher, and drive mode (which could use a virtual pointer) needs the
   app's consent flow.
@@ -59,6 +62,7 @@ clients/swoop/scripts/verify-e2e.sh
 clients/swoop/scripts/verify-return.sh   # plain press return, gate floor cleared
 clients/swoop/scripts/verify-overlay.sh  # companion surface: visible, no focus, clean stop
 clients/swoop/scripts/verify-overlay-session.sh  # companion tracks an acting session
+clients/swoop/scripts/verify-popover.sh  # mode switcher: keyboard, theme colours, focus back
 ```
 
 The client string in `session.create` is `freefall-linux/swoop-0.1`, not

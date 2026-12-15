@@ -10,22 +10,25 @@
 //! surface and exits — the compositor drops the layer either way, but an
 //! explicit destroy keeps the stop deliberate.
 //!
-//! What is not here yet: the popover (mode/task controls) and anchoring the
-//! companion at the action site during a session. This module is the surface
-//! those will build on, proven visible and cleanly stoppable by
-//! `scripts/verify-overlay.sh`.
+//! The popover (`swoop popover`, below) is the keyboard-interactive half:
+//! summoned explicitly, it takes the keyboard to switch mode (1/2/3, arrows,
+//! Enter to confirm, Esc to dismiss) and gives focus back to the window that
+//! had it on every exit path. Anchoring the companion at the action site and
+//! a task field in the popover are still to come.
 
 use std::env;
 use std::fs::OpenOptions;
 use std::os::fd::AsFd;
 use std::path::PathBuf;
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use memmap2::MmapMut;
 use rustix::event::{PollFlags, PollFd};
 use wayland_client::protocol::{
-    wl_buffer, wl_compositor, wl_registry, wl_shm, wl_shm_pool, wl_surface,
+    wl_buffer, wl_compositor, wl_keyboard, wl_registry, wl_seat, wl_shm, wl_shm_pool,
+    wl_surface,
 };
 use wayland_client::{Connection, Dispatch, QueueHandle};
 use wayland_protocols_wlr::layer_shell::v1::client::{
@@ -38,6 +41,30 @@ pub const WIDTH: i32 = 160;
 pub const HEIGHT: i32 = 28;
 /// No theme found: a plain visible blue. The theme accent wins when present.
 pub const DEFAULT_COLOR: [u8; 3] = [0x7a, 0xa2, 0xf7];
+
+/// Popover (slice 4): a keyboard-interactive surface for mode switching.
+/// Summoned explicitly, it takes the keyboard while up and gives focus back
+/// to the window that had it when dismissed — net focus never changes.
+pub const POPOVER_NAMESPACE: &str = "swoop-popover";
+pub const POP_W: i32 = 304;
+pub const POP_H: i32 = 112;
+/// Segment geometry inside the popover; the verify script samples these.
+pub const SEG_X0: i32 = 8;
+pub const SEG_Y: i32 = 34;
+pub const SEG_W: i32 = 88;
+pub const SEG_H: i32 = 64;
+pub const SEG_GAP: i32 = 8;
+pub const DEFAULT_BG: [u8; 3] = [0x1e, 0x1e, 0x2e];
+pub const DEFAULT_MUTED: [u8; 3] = [0x45, 0x47, 0x5a];
+/// Modes the popover switches between, in segment order (keys 1/2/3).
+pub const MODES: [&str; 3] = ["dry-run", "background", "guide"];
+
+/// How a popover run ended: a confirmed mode, or any dismissal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PopoverOutcome {
+    Selected(usize),
+    Dismissed,
+}
 
 static STOP: AtomicBool = AtomicBool::new(false);
 
@@ -84,12 +111,13 @@ fn argb(c: [u8; 3]) -> [u8; 4] {
     [c[2], c[1], c[0], 0xff]
 }
 
-/// The `accent` colour out of an Omarchy `colors.toml`, line-scanned (the
-/// file is generated key/value pairs; a TOML parser for one key is not
-/// worth a dependency). `accent_foreground` and friends do not count.
-pub fn accent_from_toml(text: &str) -> Option<[u8; 3]> {
+/// One colour out of an Omarchy `colors.toml`, line-scanned (the file is
+/// generated key/value pairs; a TOML parser for one key is not worth a
+/// dependency). `accent_foreground` does not count as `accent`: the byte
+/// after the key must be the `=` of its own assignment.
+pub fn color_from_toml(text: &str, key: &str) -> Option<[u8; 3]> {
     for line in text.lines() {
-        let Some(rest) = line.trim().strip_prefix("accent") else {
+        let Some(rest) = line.trim().strip_prefix(key) else {
             continue;
         };
         let Some(value) = rest.trim_start().strip_prefix('=') else {
@@ -102,9 +130,14 @@ pub fn accent_from_toml(text: &str) -> Option<[u8; 3]> {
     None
 }
 
-/// The current Omarchy theme's accent, from wherever this install keeps the
-/// generated current theme (state dir first, then config dir).
-pub fn theme_accent() -> Option<[u8; 3]> {
+/// The `accent` colour: see `color_from_toml`.
+pub fn accent_from_toml(text: &str) -> Option<[u8; 3]> {
+    color_from_toml(text, "accent")
+}
+
+/// One colour from the current Omarchy theme, from wherever this install
+/// keeps the generated current theme (state dir first, then config dir).
+pub fn theme_color(key: &str) -> Option<[u8; 3]> {
     let mut paths: Vec<PathBuf> = Vec::new();
     if let Ok(x) = env::var("XDG_STATE_HOME") {
         paths.push(PathBuf::from(x).join("omarchy/current/theme/colors.toml"));
@@ -119,12 +152,17 @@ pub fn theme_accent() -> Option<[u8; 3]> {
     }
     for p in paths {
         if let Ok(text) = std::fs::read_to_string(&p) {
-            if let Some(c) = accent_from_toml(&text) {
+            if let Some(c) = color_from_toml(&text, key) {
                 return Some(c);
             }
         }
     }
     None
+}
+
+/// The current Omarchy theme's accent colour.
+pub fn theme_accent() -> Option<[u8; 3]> {
+    theme_color("accent")
 }
 
 /// Colour resolution: `--color`, then `$SWOOP_OVERLAY_COLOR`, then the
@@ -152,6 +190,97 @@ struct State {
     /// at call time and the fd must outlive the flush that sends it.
     _shm_fd: Option<std::os::fd::OwnedFd>,
     _buffer: Option<wl_buffer::WlBuffer>,
+    // Popover: keyboard seat bound, current selection, pending redraw.
+    seat_keyboard: bool,
+    selected: usize,
+    dirty: bool,
+    outcome: Option<PopoverOutcome>,
+    pop_surface: Option<wl_surface::WlSurface>,
+    popover_file: Option<std::fs::File>,
+    pop_bg: [u8; 3],
+    pop_accent: [u8; 3],
+    pop_muted: [u8; 3],
+}
+
+impl State {
+    fn select(&mut self, i: usize) {
+        if i != self.selected {
+            self.selected = i;
+            self.dirty = true;
+            eprintln!("popover: mode={}", MODES[i]);
+        }
+    }
+
+    /// One key press by evdev code (the `key` in wl_keyboard.key):
+    /// Esc dismisses, Enter confirms, 1/2/3 and arrows choose a mode.
+    fn on_key(&mut self, key: u32) {
+        const KEY_ESC: u32 = 1;
+        const KEY_1: u32 = 2;
+        const KEY_2: u32 = 3;
+        const KEY_3: u32 = 4;
+        const KEY_ENTER: u32 = 28;
+        const KEY_KPENTER: u32 = 96;
+        const KEY_LEFT: u32 = 105;
+        const KEY_RIGHT: u32 = 106;
+        const KEY_UP: u32 = 103;
+        const KEY_DOWN: u32 = 108;
+        match key {
+            KEY_ESC => self.outcome = Some(PopoverOutcome::Dismissed),
+            KEY_ENTER | KEY_KPENTER => {
+                self.outcome = Some(PopoverOutcome::Selected(self.selected))
+            }
+            KEY_1 => self.select(0),
+            KEY_2 => self.select(1),
+            KEY_3 => self.select(2),
+            KEY_LEFT | KEY_UP => self.select((self.selected + MODES.len() - 1) % MODES.len()),
+            KEY_RIGHT | KEY_DOWN => self.select((self.selected + 1) % MODES.len()),
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<wl_seat::WlSeat, ()> for State {
+    fn event(
+        state: &mut Self,
+        seat: &wl_seat::WlSeat,
+        event: wl_seat::Event,
+        _: &(),
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        // Bind the keyboard once the seat advertises one. The popover is
+        // keyboard-interactive (Exclusive), so the compositor focuses this
+        // surface's keyboard while it is up.
+        if let wl_seat::Event::Capabilities { capabilities: caps } = event {
+            let keyboard = matches!(caps, wayland_client::WEnum::Value(c) if c.contains(wl_seat::Capability::Keyboard));
+            if keyboard && !state.seat_keyboard {
+                state.seat_keyboard = true;
+                seat.get_keyboard(qh, ());
+            }
+        }
+    }
+}
+
+impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &wl_keyboard::WlKeyboard,
+        event: wl_keyboard::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_keyboard::Event::Key {
+            key,
+            state: pressed,
+            ..
+        } = event
+        {
+            if matches!(pressed, wayland_client::WEnum::Value(wl_keyboard::KeyState::Pressed)) {
+                state.on_key(key);
+            }
+        }
+    }
 }
 
 impl Dispatch<wl_registry::WlRegistry, ()> for State {
@@ -426,6 +555,261 @@ pub fn run(color: [u8; 3], hold: Option<Duration>) -> Result<(), String> {
     Ok(())
 }
 
+fn fill_rect(px: &mut [u8], x: i32, y: i32, w: i32, h: i32, color: [u8; 3]) {
+    let argb = argb(color);
+    for yy in y..y + h {
+        for xx in x..x + w {
+            if xx < 0 || yy < 0 || xx >= POP_W || yy >= POP_H {
+                continue;
+            }
+            let i = (yy * POP_W + xx) as usize * 4;
+            px[i..i + 4].copy_from_slice(&argb);
+        }
+    }
+}
+
+/// The popover's one frame: background, an accent title strip, and one
+/// segment per mode with the selected one in accent and the rest muted.
+/// Segment geometry is the SEG_* constants (the verify script samples them).
+fn draw_popover(px: &mut [u8], selected: usize, bg: [u8; 3], accent: [u8; 3], muted: [u8; 3]) {
+    fill_rect(px, 0, 0, POP_W, POP_H, bg);
+    fill_rect(px, SEG_X0, 8, POP_W - 2 * SEG_X0, 10, accent);
+    for i in 0..MODES.len() {
+        let x = SEG_X0 + i as i32 * (SEG_W + SEG_GAP);
+        fill_rect(px, x, SEG_Y, SEG_W, SEG_H, if i == selected { accent } else { muted });
+    }
+}
+
+fn redraw_popover(state: &mut State) -> Result<(), String> {
+    let Some(file) = &state.popover_file else {
+        return Ok(());
+    };
+    {
+        let mut mmap = unsafe { MmapMut::map_mut(file) }
+            .map_err(|e| format!("cannot mmap the popover buffer: {e}"))?;
+        draw_popover(&mut mmap, state.selected, state.pop_bg, state.pop_accent, state.pop_muted);
+    }
+    // Re-attach on every redraw: a damage+commit without attach presents
+    // the buffer the compositor already uploaded, not the new contents
+    // (measured: selection changed in our log, pixels stayed stale).
+    if let (Some(surface), Some(buffer)) = (&state.pop_surface, &state._buffer) {
+        surface.attach(Some(buffer), 0, 0);
+        surface.damage(0, 0, POP_W, POP_H);
+        surface.commit();
+    }
+    Ok(())
+}
+
+/// The address of the window focused right now, for giving focus back.
+fn focused_window_address() -> Option<String> {
+    let out = Command::new("hyprctl").args(["-j", "activewindow"]).output().ok()?;
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    v["address"].as_str().filter(|a| !a.is_empty()).map(str::to_string)
+}
+
+/// Focus `addr` again if that window still exists. Best effort: the popover
+/// took the keyboard while summoned, and dismissing it must put the user's
+/// window back in front — net focus unchanged is the whole point.
+fn restore_focus(addr: Option<&str>) {
+    let Some(addr) = addr else { return };
+    let Ok(out) = Command::new("hyprctl").args(["-j", "clients"]).output() else {
+        return;
+    };
+    let Ok(clients) = serde_json::from_slice::<Vec<serde_json::Value>>(&out.stdout) else {
+        return;
+    };
+    if !clients.iter().any(|c| c["address"] == addr) {
+        return;
+    }
+    let expr = crate::lua::focus(&format!("address:{addr}"));
+    let _ = Command::new("hyprctl").args(["dispatch", &expr]).output();
+}
+
+/// Show the popover until Enter confirms, Esc dismisses, `hold` expires, or
+/// a stop signal arrives. Focus taken while summoned is given back on every
+/// exit path. The confirmed mode index is in the outcome.
+pub fn run_popover(hold: Option<Duration>) -> Result<PopoverOutcome, String> {
+    install_signals();
+    let prev = focused_window_address();
+    let conn = Connection::connect_to_env()
+        .map_err(|e| format!("cannot connect to the Wayland compositor ({e}): run inside Hyprland"))?;
+    let mut queue = conn.new_event_queue();
+    let qh = queue.handle();
+    let mut state = State {
+        pop_bg: theme_color("background").unwrap_or(DEFAULT_BG),
+        pop_accent: theme_accent().unwrap_or(DEFAULT_COLOR),
+        pop_muted: theme_color("muted").unwrap_or(DEFAULT_MUTED),
+        ..Default::default()
+    };
+    let display = conn.display();
+    let registry = display.get_registry(&qh, ());
+    queue
+        .roundtrip(&mut state)
+        .map_err(|e| format!("Wayland registry roundtrip: {e:?}"))?;
+
+    let compositor: wl_compositor::WlCompositor = bind(&state, &registry, &qh, "wl_compositor", 6)?;
+    let shm: wl_shm::WlShm = bind(&state, &registry, &qh, "wl_shm", 1)?;
+    let layer_shell: zwlr_layer_shell_v1::ZwlrLayerShellV1 =
+        bind(&state, &registry, &qh, "zwlr_layer_shell_v1", 4)?;
+    let _seat: wl_seat::WlSeat = bind(&state, &registry, &qh, "wl_seat", 7)?;
+
+    let surface = compositor.create_surface(&qh, ());
+    let layer = layer_shell.get_layer_surface(
+        &surface,
+        None,
+        zwlr_layer_shell_v1::Layer::Top,
+        POPOVER_NAMESPACE.to_string(),
+        &qh,
+        (),
+    );
+    layer.set_anchor(
+        zwlr_layer_surface_v1::Anchor::Top | zwlr_layer_surface_v1::Anchor::Right,
+    );
+    // Exclusive: the keyboard is ours while summoned (that is the point of
+    // a mode switcher). Dismissal hands focus straight back (below).
+    layer.set_keyboard_interactivity(zwlr_layer_surface_v1::KeyboardInteractivity::Exclusive);
+    layer.set_exclusive_zone(0);
+    layer.set_margin(12, 12, 0, 0);
+    layer.set_size(POP_W as u32, POP_H as u32);
+    state.pop_surface = Some(surface.clone());
+
+    let stride = POP_W * 4;
+    let size = stride * POP_H;
+    let path = format!("/dev/shm/swoop-popover-{}", std::process::id());
+    let _ = std::fs::remove_file(&path);
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .map_err(|e| format!("cannot create the popover's shm file at {path}: {e}"))?;
+    file.set_len(size as u64)
+        .map_err(|e| format!("cannot size the popover's shm file: {e}"))?;
+    {
+        let mut mmap = unsafe { MmapMut::map_mut(&file) }
+            .map_err(|e| format!("cannot mmap the popover's shm file: {e}"))?;
+        draw_popover(&mut mmap, 0, state.pop_bg, state.pop_accent, state.pop_muted);
+    }
+    let fd = file
+        .as_fd()
+        .try_clone_to_owned()
+        .map_err(|e| format!("cannot clone the shm fd: {e}"))?;
+    let pool = shm.create_pool(fd.as_fd(), size, &qh, ());
+    state._shm_fd = Some(fd);
+    let _ = std::fs::remove_file(&path);
+    let buffer = pool.create_buffer(
+        0,
+        POP_W,
+        POP_H,
+        stride,
+        wl_shm::Format::Argb8888,
+        &qh,
+        (),
+    );
+    state._pool = Some(pool);
+    state._buffer = Some(buffer.clone());
+    state.popover_file = file.try_clone().ok();
+
+    // Configure-before-attach, as in run(): empty commit, ack, then buffer.
+    surface.commit();
+    let deadline = hold.map(|h| Instant::now() + h);
+    let configured_deadline = Instant::now() + Duration::from_secs(5);
+    let configured = pump_until(
+        &mut queue,
+        &conn,
+        &mut state,
+        Some(configured_deadline),
+        |s| s.configured,
+    )?;
+    if !configured {
+        if STOP.load(Ordering::SeqCst) || state.closed {
+            layer.destroy();
+            surface.destroy();
+            let _ = conn.flush();
+            restore_focus(prev.as_deref());
+            return Ok(PopoverOutcome::Dismissed);
+        }
+        return Err("the compositor never configured the popover surface".into());
+    }
+
+    surface.attach(Some(&buffer), 0, 0);
+    surface.damage(0, 0, POP_W, POP_H);
+    surface.commit();
+    conn.flush()
+        .map_err(|e| format!("cannot flush the Wayland connection: {e:?}"))?;
+    eprintln!(
+        "popover: {POPOVER_NAMESPACE} {}x{} mode={} (keys 1/2/3, arrows, enter, esc)",
+        POP_W,
+        POP_H,
+        MODES[state.selected]
+    );
+
+    let outcome = loop {
+        let reached = pump_until(&mut queue, &conn, &mut state, deadline, |s| {
+            s.outcome.is_some() || s.dirty
+        })?;
+        if let Some(o) = state.outcome {
+            break o;
+        }
+        if state.dirty {
+            state.dirty = false;
+            redraw_popover(&mut state)?;
+            conn.flush()
+                .map_err(|e| format!("cannot flush the Wayland connection: {e:?}"))?;
+            continue;
+        }
+        if !reached {
+            break PopoverOutcome::Dismissed;
+        }
+    };
+
+    layer.destroy();
+    surface.destroy();
+    let _ = conn.flush();
+    restore_focus(prev.as_deref());
+    Ok(outcome)
+}
+
+/// `swoop popover [--hold-ms N]`: prints `popover: selected <mode>` on
+/// stdout when Enter confirms (dismissal prints nothing there).
+pub fn main_popover(args: &[String]) -> i32 {
+    let mut hold_ms: Option<u64> = None;
+    let mut it = args.iter();
+    while let Some(flag) = it.next() {
+        match flag.as_str() {
+            "--hold-ms" => match it.next().and_then(|v| v.parse().ok()) {
+                Some(v) => hold_ms = Some(v),
+                None => {
+                    eprintln!("--hold-ms needs a number");
+                    return 2;
+                }
+            },
+            "--help" | "-h" => {
+                eprintln!("usage: swoop popover [--hold-ms N]");
+                return 2;
+            }
+            other => {
+                eprintln!("unknown argument {other}\nusage: swoop popover [--hold-ms N]");
+                return 2;
+            }
+        }
+    }
+    match run_popover(hold_ms.map(Duration::from_millis)) {
+        Ok(PopoverOutcome::Selected(i)) => {
+            println!("popover: selected {}", MODES[i]);
+            0
+        }
+        Ok(PopoverOutcome::Dismissed) => {
+            eprintln!("popover: dismissed");
+            0
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            1
+        }
+    }
+}
+
 /// `swoop overlay [--color HEX] [--hold-ms N]`.
 pub fn main_overlay(args: &[String]) -> i32 {
     let mut color: Option<String> = None;
@@ -504,6 +888,41 @@ mod tests {
         let unquoted = "accent = #8d8d8d\n";
         assert_eq!(accent_from_toml(unquoted), Some([0x8d, 0x8d, 0x8d]));
         assert_eq!(accent_from_toml("background = \"#111111\"\n"), None);
+    }
+
+    #[test]
+    fn popover_keys_choose_and_confirm_modes() {
+        let mut st = State::default();
+        st.on_key(3); // KEY_2
+        assert_eq!(st.selected, 1);
+        assert!(st.dirty);
+        st.on_key(108); // KEY_DOWN
+        assert_eq!(st.selected, 2);
+        st.on_key(106); // KEY_RIGHT wraps to dry-run
+        assert_eq!(st.selected, 0);
+        st.on_key(28); // KEY_ENTER
+        assert_eq!(st.outcome, Some(PopoverOutcome::Selected(0)));
+        let mut st = State::default();
+        st.on_key(1); // KEY_ESC
+        assert_eq!(st.outcome, Some(PopoverOutcome::Dismissed));
+    }
+
+    #[test]
+    fn popover_draws_the_selected_segment_in_accent() {
+        let bg = [0x10, 0x10, 0x10];
+        let accent = [0xaa, 0xbb, 0xcc];
+        let muted = [0x33, 0x33, 0x33];
+        let mut px = vec![0u8; (POP_W * POP_H * 4) as usize];
+        let at = |px: &[u8], x: i32, y: i32| {
+            let i = (y * POP_W + x) as usize * 4;
+            [px[i + 2], px[i + 1], px[i]]
+        };
+        draw_popover(&mut px, 1, bg, accent, muted);
+        let seg = |i: i32| at(&px, SEG_X0 + i * (SEG_W + SEG_GAP) + SEG_W / 2, SEG_Y + SEG_H / 2);
+        assert_eq!(seg(0), muted);
+        assert_eq!(seg(1), accent);
+        assert_eq!(seg(2), muted);
+        assert_eq!(at(&px, 2, 2), bg);
     }
 
     #[test]
