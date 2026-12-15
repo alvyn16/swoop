@@ -179,6 +179,24 @@ impl<T: Transport> Client<T> {
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
     }
 
+    /// One chunk of push-to-talk PCM (24 kHz mono s16) for the brain to
+    /// buffer until `send_audio_end`. An odd byte count is refused here
+    /// rather than discarding the whole utterance brain-side.
+    pub fn send_audio_chunk(&mut self, pcm: &[u8], seq: u32) -> Result<(), String> {
+        if pcm.len() % 2 == 1 {
+            return Err("bad_command: odd PCM byte count".into());
+        }
+        self.t
+            .send_binary(media::encode(MediaKind::AudioIn, self.now(), seq, pcm))
+    }
+
+    /// End one push-to-talk utterance: the brain transcribes everything
+    /// buffered so far and starts a task from the transcript (or answers
+    /// with an audio error when it heard nothing).
+    pub fn send_audio_end(&mut self) -> Result<(), String> {
+        self.send(ev::INPUT_AUDIO_END, &json!({}))
+    }
+
     /// Capture and send one frame if the scope allows it, then the target's
     /// element table (Private mode). Returns whether a frame was sent.
     pub fn capture_once(&mut self) -> Result<bool, String> {
@@ -741,6 +759,35 @@ mod tests {
             _a: &crate::backend::AxAction,
         ) -> Result<&'static str, String> {
             Err("unused".into())
+        }
+    }
+
+    #[test]
+    fn audio_chunks_go_out_as_audio_media_then_end() {
+        use crate::fakes;
+        use crate::media::{self, MediaKind};
+        use crate::transport::{Incoming, Transport, mem_pair};
+        let (client_end, mut brain) = mem_pair();
+        let (backends, _h) = fakes::backends(None);
+        let mut c = Client::new(ClientConfig::new("freefall-test/0.1"), client_end, backends);
+        c.send_audio_chunk(&[1, 0, 2, 0], 7).unwrap();
+        assert!(c.send_audio_chunk(&[1], 8).is_err(), "odd PCM is refused client-side");
+        c.send_audio_end().unwrap();
+        match brain.recv(Duration::from_secs(1)).unwrap().expect("chunk frame") {
+            Incoming::Binary(b) => {
+                let (kind, _ts, seq, payload) = media::decode(&b).unwrap();
+                assert_eq!(kind, MediaKind::AudioIn);
+                assert_eq!(seq, 7);
+                assert_eq!(payload, [1, 0, 2, 0]);
+            }
+            other => panic!("expected the audio chunk, got {other:?}"),
+        }
+        match brain.recv(Duration::from_secs(1)).unwrap().expect("end event") {
+            Incoming::Text(t) => {
+                let v: serde_json::Value = serde_json::from_str(&t).unwrap();
+                assert_eq!(v["type"], ev::INPUT_AUDIO_END);
+            }
+            other => panic!("expected input.audio.end, got {other:?}"),
         }
     }
 
