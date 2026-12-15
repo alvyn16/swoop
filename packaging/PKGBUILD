@@ -17,13 +17,13 @@ source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('SKIP')
 
 build() {
-  cd "$pkgname-$pkgver"
+  cd "$pkgname-$pkgver/clients"
   cargo build --release --locked -p swoop
 }
 
 package() {
   cd "$pkgname-$pkgver"
-  install -Dm755 target/release/swoop "$pkgdir/usr/bin/swoop"
+  install -Dm755 clients/target/release/swoop "$pkgdir/usr/bin/swoop"
   install -Dm644 assets/swoop.desktop "$pkgdir/usr/share/applications/swoop.desktop"
   install -Dm644 assets/swoop.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/swoop.svg"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
