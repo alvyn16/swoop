@@ -179,6 +179,16 @@ impl<T: Transport> Client<T> {
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
     }
 
+    /// Like `send_text`, with the pointer the user was holding when they
+    /// spoke/typed: instant commands ("click") land there. Global points.
+    pub fn send_text_with_pointer(
+        &mut self,
+        text: &str,
+        pointer: Option<Point>,
+    ) -> Result<(), String> {
+        self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text, "pointer": pointer }))
+    }
+
     /// One chunk of push-to-talk PCM (24 kHz mono s16) for the brain to
     /// buffer until `send_audio_end`. An odd byte count is refused here
     /// rather than discarding the whole utterance brain-side.

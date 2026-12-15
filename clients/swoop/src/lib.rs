@@ -87,7 +87,7 @@ pub fn backends(
     Ok(Backends {
         capture: Box::new(capture::HyprlandCapture::new(target)?),
         ax: Box::new(ax::OmarchyAx::new()),
-        input: Box::new(input::HyprlandInput { selector, stop }),
+        input: Box::new(input::HyprlandInput { selector, stop, pointer: None }),
         probe: Box::new(proc_probe::ProcProbe),
     })
 }
@@ -284,6 +284,18 @@ fn choose_mode_with_popover() -> Result<(freefall_client_core::protocol::Mode, O
     })
 }
 
+/// True when the arguments ask for drive mode (`--mode drive`).
+fn drive_requested(args: &[String]) -> bool {
+    args.windows(2).any(|w| w[0] == "--mode" && w[1] == "drive")
+}
+
+/// The terminal confirm for drive mode: the user must type DRIVE (the env
+/// var or an explicit --drive-consent flag also count, handled by the
+/// caller). Returns false on anything else, including EOF.
+fn drive_confirmed_by_typing(answer: &str) -> bool {
+    answer.trim() == "DRIVE"
+}
+
 pub fn main() -> i32 {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     // `--summon-popover` is consumed below, before the session starts; pull
@@ -335,6 +347,7 @@ pub fn main() -> i32 {
                 let input = input::HyprlandInput {
                     selector: Some(input::HyprlandInput::selector_for(class)),
                     stop: None,
+                    pointer: None,
                 };
                 match input.type_text(text) {
                     Ok(()) => 0,
@@ -367,6 +380,33 @@ pub fn main() -> i32 {
                 2
             }
         };
+    }
+    // Drive consent: typing DRIVE here (or SWOOP_DRIVE_CONSENT=1, or an
+    // explicit --drive-consent) is what lifts core's refusal. Without it
+    // nothing is started — no socket, no connection.
+    if drive_requested(&args) && !args.iter().any(|a| a == "--drive-consent") {
+        let env_ok = std::env::var("SWOOP_DRIVE_CONSENT").is_ok_and(|v| v == "1");
+        if env_ok {
+            args.push("--drive-consent".into());
+        } else {
+            use std::io::Write as _;
+            let mut stderr = std::io::stderr();
+            let _ = write!(
+                stderr,
+                "swoop: DRIVE mode moves your real cursor and clicks where the brain says.\n\
+                 The stop socket still ends the session (bind SUPER+Escape to `swoop stop`).\n\
+                 Type DRIVE to consent: "
+            );
+            let _ = stderr.flush();
+            let mut answer = String::new();
+            let _ = std::io::stdin().read_line(&mut answer);
+            if drive_confirmed_by_typing(&answer) {
+                args.push("--drive-consent".into());
+            } else {
+                eprintln!("drive mode not consented; nothing started");
+                return 2;
+            }
+        }
     }
     let mut a = match parse_args(&args) {
         Ok(a) => a,
@@ -582,6 +622,17 @@ mod tests {
         assert!(take_flag(&mut args, "--summon-popover"));
         assert_eq!(args, vec!["--brain".to_string(), "ws://x".to_string()]);
         assert!(!take_flag(&mut args, "--summon-popover"));
+    }
+
+    #[test]
+    fn drive_consent_needs_the_exact_word_or_env() {
+        assert!(drive_requested(&["--mode".into(), "drive".into()]));
+        assert!(!drive_requested(&["--mode".into(), "background".into()]));
+        assert!(!drive_requested(&["--mode".into()]));
+        assert!(drive_confirmed_by_typing("DRIVE\n"));
+        assert!(!drive_confirmed_by_typing("drive\n"));
+        assert!(!drive_confirmed_by_typing(""));
+        assert!(!drive_confirmed_by_typing("DRIVE please\n"));
     }
 
     #[test]

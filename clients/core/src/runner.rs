@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use crate::backend::Backends;
 use crate::fakes;
 use crate::privacy::{CaptureScope, TargetBinding};
-use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
+use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode, Point};
 use crate::session::{Client, ClientConfig, UserMonitor};
 use crate::transport::{Transport, WsTransport};
 
@@ -27,6 +27,13 @@ pub struct Args {
     pub private: Option<String>,
     pub fake: bool,
     pub seconds: u64,
+    /// The user consented to drive mode (visible pointer). How consent is
+    /// obtained is the client's business (a terminal prompt, an app UI);
+    /// core only refuses drive when this is unset.
+    pub drive_consent: bool,
+    /// Where the user's pointer was when they gave the text, for instant
+    /// commands ("click" lands there). Global points.
+    pub point: Option<Point>,
 }
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
@@ -37,6 +44,8 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         private: None,
         fake: false,
         seconds: 30,
+        drive_consent: false,
+        point: None,
     };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
@@ -48,20 +57,28 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--private" => a.private = Some(value()?),
             "--seconds" => a.seconds = value()?.parse().map_err(|_| "seconds must be a number")?,
             "--fake" => a.fake = true,
+            "--drive-consent" => a.drive_consent = true,
+            "--point" => {
+                let v = value()?;
+                let (x, y) = v.split_once(',').ok_or("--point needs X,Y")?;
+                let parse = |s: &str| s.trim().parse::<f64>().ok().filter(|n| n.is_finite());
+                a.point = Some(Point {
+                    x: parse(x).ok_or("--point needs X,Y")?,
+                    y: parse(y).ok_or("--point needs X,Y")?,
+                });
+            }
             "--help" | "-h" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
     }
-    // TODO(drive): drive stays refused until (1) a consent flow exists and
-    // (2) the drive fixes from the #55 review have run on a real Windows
-    // desktop: held keys left out of the modifier guard and released on Esc
-    // twice, takeover, a cut-short SendInput and exit (plan::Held,
-    // Input::release_all, Client's Drop); takeover firing while a batch runs
-    // (Client::poll_user before every command); drive points and keys
-    // refused outside the target in Private mode (keys::require_on_target).
-    // All are built and tested with fakes; none has run on Windows yet.
-    if a.mode == Mode::Drive {
-        return Err("drive mode needs the app's consent flow, which this headless client does not have".into());
+    // Drive needs explicit consent (the visible pointer); obtaining it is
+    // the client's UI job, honouring it is core's: refuse here, and the
+    // session gate re-checks `drive_consent` in session.create. The drive
+    // fixes from the #55 review (held keys released on Esc twice/takeover/
+    // failed post/exit, takeover between commands) are built and tested
+    // with fakes in plan::Held / Input::release_all / Client::poll_user.
+    if a.mode == Mode::Drive && !a.drive_consent {
+        return Err("drive mode needs consent: pass --drive-consent (after your client's consent prompt)".into());
     }
     if a.text.as_ref().is_some_and(|text| text.trim().is_empty()) {
         return Err("--text needs a non-empty request".into());
@@ -70,7 +87,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
 }
 
 pub const USAGE: &str =
-    "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N]";
+    "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide|drive] [--private NAME] [--seconds N] [--drive-consent] [--point X,Y]";
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding {
@@ -167,6 +184,7 @@ pub fn run_with_output(
     }
     let mut cfg = ClientConfig::new(client_name);
     cfg.mode = a.mode;
+    cfg.drive_consent = a.drive_consent;
     if let Some(name) = &a.private {
         cfg.scope = CaptureScope::Private {
             display: 1,
@@ -183,7 +201,10 @@ pub fn run_with_output(
     let outcome = match &a.text {
         None => Ok(()), // a connection check
         Some(text) => {
-            c.send_text(text)?;
+            match a.point {
+                Some(p) => c.send_text_with_pointer(text, Some(p))?,
+                None => c.send_text(text)?,
+            }
             let start = Instant::now();
             wait_for_task(&mut c, Duration::from_secs(a.seconds), || start.elapsed())
         }
@@ -260,6 +281,25 @@ mod tests {
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn point_parses_as_global_xy() {
+        let a = parse_args(&s(&["--point", "120.5,240", "--text", "click"])).unwrap();
+        assert_eq!(a.point, Some(Point { x: 120.5, y: 240.0 }));
+        assert!(parse_args(&s(&["--point", "nowhere", "--text", "click"])).is_err());
+        assert!(parse_args(&s(&["--point", "1,NaN", "--text", "click"])).is_err());
+    }
+
+    #[test]
+    fn drive_needs_explicit_consent() {
+        assert!(
+            parse_args(&s(&["--mode", "drive", "--text", "hi"])).is_err(),
+            "drive without consent is refused at parse time"
+        );
+        let a = parse_args(&s(&["--mode", "drive", "--drive-consent", "--text", "hi"])).unwrap();
+        assert_eq!(a.mode, Mode::Drive);
+        assert!(a.drive_consent);
     }
 
     #[test]

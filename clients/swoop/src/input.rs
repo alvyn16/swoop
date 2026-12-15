@@ -13,21 +13,29 @@
 //! such defect, and because it can target a window it does not need the
 //! focus-and-restore dance that `wtype` did.
 //!
-//! Clicks have no equivalent here: Hyprland exposes no pointer dispatcher, so a
-//! click needs a virtual pointer (which moves the visible cursor, so it can
-//! never be background mode) or an AT-SPI element action. Element actions live
-//! in [`crate::ax`]; a click by coordinate is refused with a reason instead of
-//! approximated.
+//! Clicks by coordinate have no backgroundequivalent: Hyprland exposes no
+//! pointer dispatcher to target a window with, so a coordinate click is
+//! drive-mode only — a `zwlr_virtual_pointer` driving the one visible cursor
+//! (see `post_drive`). Background mode clicks through AT-SPI element actions
+//! in [`crate::ax`] instead, and refuses coordinates with a reason.
 
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Instant;
 
 use freefall_client_core::backend::Input;
+use freefall_client_core::lines::Button;
 use freefall_client_core::plan::PlannedEvent;
 use freefall_client_core::privacy::TargetBinding;
 use freefall_client_core::protocol::Mode;
+use wayland_client::protocol::{wl_output, wl_pointer, wl_registry, wl_seat};
+use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle};
+use wayland_protocols_wlr::virtual_pointer::v1::client::{
+    zwlr_virtual_pointer_manager_v1, zwlr_virtual_pointer_v1,
+};
 
+use crate::hypr;
 use crate::keys::{self, Action};
 use crate::lua;
 
@@ -42,6 +50,127 @@ pub struct HyprlandInput {
     /// Set by the stop socket. Checked between actions and while sleeping, so
     /// a stop does not have to wait for a `wait 5000` to finish.
     pub stop: Option<Arc<AtomicBool>>,
+    /// Drive mode only: the virtual pointer, created on first use. Its
+    /// buttons are tracked so `release_all` can let go of them on stop.
+    pub pointer: Option<Box<PointerState>>,
+}
+
+/// evdev button codes for the virtual pointer.
+fn button_code(b: Button) -> u32 {
+    match b {
+        Button::Left => 272,
+        Button::Right => 273,
+        Button::Middle => 274,
+    }
+}
+
+fn button_name(b: Button) -> &'static str {
+    match b {
+        Button::Left => "mouse_left",
+        Button::Right => "mouse_right",
+        Button::Middle => "mouse_middle",
+    }
+}
+
+#[derive(Default)]
+struct PtrState {
+    globals: Vec<(u32, String, u32)>,
+}
+
+impl Dispatch<wl_registry::WlRegistry, ()> for PtrState {
+    fn event(
+        state: &mut Self,
+        _: &wl_registry::WlRegistry,
+        event: wl_registry::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_registry::Event::Global { name, interface, version } = event {
+            state.globals.push((name, interface, version));
+        }
+    }
+}
+
+wayland_client::delegate_noop!(PtrState: ignore wl_output::WlOutput);
+wayland_client::delegate_noop!(PtrState: ignore wl_seat::WlSeat);
+wayland_client::delegate_noop!(PtrState: zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1);
+wayland_client::delegate_noop!(PtrState: ignore zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1);
+
+/// The drive-mode virtual pointer: one compositor connection, one pointer
+/// bound to the first output. Absolute motion is output-local, so global
+/// points are offset by that output's origin (multi-output drive — picking
+/// the pointer's output per point — is a later step).
+pub struct PointerState {
+    conn: Connection,
+    queue: EventQueue<PtrState>,
+    state: PtrState,
+    vptr: zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1,
+    origin: (f64, f64),
+    extent: (u32, u32),
+    started: Instant,
+    held: Vec<Button>,
+}
+
+impl PointerState {
+    fn now_ms(&self) -> u32 {
+        self.started.elapsed().as_millis() as u32
+    }
+
+    fn flush(&mut self) -> Result<(), String> {
+        self.conn
+            .flush()
+            .map_err(|e| format!("flushing the virtual pointer: {e:?}"))?;
+        for _ in 0..64 {
+            match self.queue.dispatch_pending(&mut self.state) {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(e) => return Err(format!("dispatching pointer events: {e:?}")),
+            }
+        }
+        Ok(())
+    }
+
+    fn motion(&mut self, gx: f64, gy: f64) -> Result<(), String> {
+        // zwlr_virtual_pointer motion_absolute takes output-local uints
+        // plus the output's extents in the same units.
+        let lx = (gx - self.origin.0).round().max(0.0) as u32;
+        let ly = (gy - self.origin.1).round().max(0.0) as u32;
+        self.vptr
+            .motion_absolute(self.now_ms(), lx, ly, self.extent.0, self.extent.1);
+        self.flush()
+    }
+
+    fn set_button(&mut self, b: Button, pressed: bool) -> Result<(), String> {
+        self.vptr.button(
+            self.now_ms(),
+            button_code(b),
+            if pressed {
+                wl_pointer::ButtonState::Pressed
+            } else {
+                wl_pointer::ButtonState::Released
+            },
+        );
+        self.flush()
+    }
+
+    fn scroll(&mut self, dx: i64, dy: i64) -> Result<(), String> {
+        if dx != 0 {
+            self.vptr.axis(
+                self.now_ms(),
+                wl_pointer::Axis::HorizontalScroll,
+                dx as f64 * 120.0,
+            );
+        }
+        if dy != 0 {
+            self.vptr.axis(
+                self.now_ms(),
+                wl_pointer::Axis::VerticalScroll,
+                dy as f64 * 120.0,
+            );
+        }
+        self.flush()
+    }
 }
 
 /// The error the session reports for a command cut short by the user. The
@@ -131,23 +260,185 @@ impl Input for HyprlandInput {
         mode: Mode,
         _target: Option<TargetBinding>,
     ) -> Result<&'static str, String> {
+        if mode == Mode::Drive {
+            self.post_drive(events)?;
+            return Ok("hyprland-drive");
+        }
         let selector = self.selector()?;
+        self.post_keyboard_events(events, &selector)?;
+        Ok(match mode {
+            Mode::Background => "hyprland-background",
+            _ => "hyprland",
+        })
+    }
+
+    fn release_all(&mut self) -> Result<Vec<String>, String> {
+        let Some(p) = &mut self.pointer else {
+            return Ok(Vec::new());
+        };
+        let held = std::mem::take(&mut p.held);
+        let mut names = Vec::new();
+        for b in held {
+            p.set_button(b, false)?;
+            names.push(button_name(b).to_string());
+        }
+        Ok(names)
+    }
+
+}
+
+impl HyprlandInput {
+    /// Keyboard/text/sleep events through Hyprland injection (background
+    /// mode, and the keyboard half of drive batches).
+    fn post_keyboard_events(
+        &mut self,
+        events: &[PlannedEvent],
+        selector: &str,
+    ) -> Result<(), String> {
         let actions = keys::actions(events)?;
         for action in &actions {
             self.check_stop()?;
             match action {
                 Action::Combo { mods, key } => {
-                    Self::dispatch(&lua::send_shortcut(mods, key, &selector))?;
+                    Self::dispatch(&lua::send_shortcut(mods, key, selector))?;
                 }
-                Action::Text(text) => Self::type_into(&selector, text)?,
+                Action::Text(text) => Self::type_into(selector, text)?,
                 Action::Sleep(ms) => Self::sleep_interruptible(*ms, self.stop.as_deref())?,
             }
         }
-        Ok(match mode {
-            Mode::Background => "hyprland-background",
-            Mode::Drive => "hyprland-drive",
-            _ => "hyprland",
-        })
+        Ok(())
+    }
+
+    /// Drive mode: pointer events go to the visible cursor via the virtual
+    /// pointer; keyboard events keep going through window-targeted
+    /// injection. Event order across the two paths is preserved.
+    fn post_drive(&mut self, events: &[PlannedEvent]) -> Result<(), String> {
+        let selector = self.selector()?;
+        let mut i = 0;
+        while i < events.len() {
+            self.check_stop()?;
+            match &events[i] {
+                PlannedEvent::MouseMove { x, y } => {
+                    let (x, y) = (*x, *y);
+                    self.ensure_pointer()?.motion(x, y)?;
+                    i += 1;
+                }
+                PlannedEvent::MouseDown { button } => {
+                    let b = *button;
+                    // A beat after the motion so the compositor's hit test
+                    // has caught up before the press lands (measured:
+                    // back-to-back motion+press sometimes presses nothing).
+                    Self::sleep_interruptible(30, self.stop.as_deref())?;
+                    let p = self.ensure_pointer()?;
+                    p.set_button(b, true)?;
+                    if !p.held.contains(&b) {
+                        p.held.push(b);
+                    }
+                    i += 1;
+                }
+                PlannedEvent::MouseUp { button } => {
+                    let b = *button;
+                    // Hold the press a human-scale beat: sub-millisecond
+                    // down+up pairs intermittently fail to activate widgets.
+                    Self::sleep_interruptible(50, self.stop.as_deref())?;
+                    let p = self.ensure_pointer()?;
+                    p.set_button(b, false)?;
+                    p.held.retain(|h| h != &b);
+                    i += 1;
+                }
+                PlannedEvent::Scroll { dx, dy } => {
+                    let (dx, dy) = (*dx, *dy);
+                    self.ensure_pointer()?.scroll(dx, dy)?;
+                    i += 1;
+                }
+                _ => {
+                    let start = i;
+                    while i < events.len()
+                        && !matches!(
+                            events[i],
+                            PlannedEvent::MouseMove { .. }
+                                | PlannedEvent::MouseDown { .. }
+                                | PlannedEvent::MouseUp { .. }
+                                | PlannedEvent::Scroll { .. }
+                        )
+                    {
+                        i += 1;
+                    }
+                    self.post_keyboard_events(&events[start..i], &selector)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    // Checked just above; the borrow checker cannot see through the
+    // is_some guard, and the helper-function form hits the Polonius case.
+    #[allow(clippy::unnecessary_unwrap)]
+    fn ensure_pointer(&mut self) -> Result<&mut PointerState, String> {
+        if self.pointer.is_some() {
+            return Ok(self.pointer.as_mut().unwrap());
+        }
+        let conn = Connection::connect_to_env().map_err(|e| {
+            format!("cannot connect for the virtual pointer ({e:?}): run inside Hyprland")
+        })?;
+        let mut queue = conn.new_event_queue();
+        let qh = queue.handle();
+        let mut state = PtrState::default();
+        let display = conn.display();
+        let registry = display.get_registry(&qh, ());
+        queue
+            .roundtrip(&mut state)
+            .map_err(|e| format!("Wayland registry roundtrip: {e:?}"))?;
+        let find = |iface: &str| {
+            state
+                .globals
+                .iter()
+                .find(|(_, i, _)| i == iface)
+                .map(|(n, _, v)| (*n, *v))
+        };
+        let (out_name, out_ver) =
+            find("wl_output").ok_or("the compositor offers no wl_output")?;
+        let (seat_name, seat_ver) =
+            find("wl_seat").ok_or("the compositor offers no wl_seat")?;
+        let (mgr_name, mgr_ver) = find("zwlr_virtual_pointer_manager_v1").ok_or(
+            "the compositor offers no virtual pointer (drive clicks unavailable)",
+        )?;
+        let output = registry.bind::<wl_output::WlOutput, (), PtrState>(
+            out_name,
+            out_ver.min(4),
+            &qh,
+            (),
+        );
+        let seat =
+            registry.bind::<wl_seat::WlSeat, (), PtrState>(seat_name, seat_ver.min(7), &qh, ());
+        let manager = registry.bind::<zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1, (), PtrState>(
+            mgr_name,
+            mgr_ver.min(2),
+            &qh,
+            (),
+        );
+        let vptr = manager.create_virtual_pointer_with_output(Some(&seat), Some(&output), &qh, ());
+        let (origin, extent) = hypr::monitors()
+            .ok()
+            .and_then(|ms| ms.into_iter().next())
+            .map(|m| {
+                (
+                    (m.x, m.y),
+                    (m.logical_width().round() as u32, m.logical_height().round() as u32),
+                )
+            })
+            .unwrap_or(((0.0, 0.0), (0, 0)));
+        self.pointer = Some(Box::new(PointerState {
+            conn,
+            queue,
+            state,
+            vptr,
+            origin,
+            extent,
+            started: Instant::now(),
+            held: Vec::new(),
+        }));
+        Ok(self.pointer.as_mut().unwrap())
     }
 }
 
@@ -158,7 +449,7 @@ mod tests {
 
     #[test]
     fn acting_without_a_target_says_what_is_missing() {
-        let mut i = HyprlandInput { selector: None, stop: None };
+        let mut i = HyprlandInput { selector: None, stop: None, pointer: None };
         let e = i
             .post(
                 &[PlannedEvent::KeyDown { key: "a".into() }],
@@ -170,12 +461,20 @@ mod tests {
     }
 
     #[test]
+    fn drive_buttons_use_evdev_codes() {
+        assert_eq!(button_code(Button::Left), 272);
+        assert_eq!(button_code(Button::Right), 273);
+        assert_eq!(button_code(Button::Middle), 274);
+        assert_eq!(button_name(Button::Left), "mouse_left");
+    }
+
+    #[test]
     fn the_window_class_becomes_a_selector() {
         // A bare name is a class; a classless app is addressed by pid.
         assert_eq!(HyprlandInput::selector_for("zen"), "class:zen");
         assert_eq!(HyprlandInput::selector_for("class:zen"), "class:zen");
         assert_eq!(HyprlandInput::selector_for("pid:1234"), "pid:1234");
-        let i = HyprlandInput { selector: Some("class:zen".into()), stop: None };
+        let i = HyprlandInput { selector: Some("class:zen".into()), stop: None, pointer: None };
         assert_eq!(i.selector().unwrap(), "class:zen");
     }
 
@@ -206,6 +505,7 @@ mod tests {
         let mut i = HyprlandInput {
             selector: Some("class:a-window-that-does-not-exist".into()),
             stop: Some(Arc::new(AtomicBool::new(true))),
+            pointer: None,
         };
         let e = i
             .post(
@@ -231,7 +531,7 @@ mod tests {
                     Some(format!("class:{}", w.class))
                 };
                 if let Some(sel) = sel {
-                    let i = HyprlandInput { selector: Some(sel.clone()), stop: None };
+                    let i = HyprlandInput { selector: Some(sel.clone()), stop: None, pointer: None };
                     assert_eq!(i.selector().unwrap(), sel);
                 }
             }
