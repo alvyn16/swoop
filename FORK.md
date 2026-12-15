@@ -79,8 +79,8 @@ as upstream names; forking is not a rename refactor.
 |---|---|---|
 | 0 | Fork, decisions, build | `swoop` branch, this file, brain runs — **done** |
 | 1 | Skeleton client: connect, capture, observe, dry-run only | real frames reach the brain, nothing posted — **done**, 10 tests, 24 ms/frame |
-| 2 | Capture polish: change-gated, multi-monitor, Private mode | frames only when the screen changed; Private fails closed or works |
-| 3 | Act: shortcuts, text, stop key | `hl.dsp.send_shortcut` reaches the target window; shifted text types; one stop key kills a session — **done**, 33 tests, live check passed |
+| 2 | Capture polish: change-gated, multi-monitor, Private mode | Private mode captured per window — **done**; change-gating and multi-monitor still open |
+| 3 | Act: shortcuts, text, stop key | `hl.dsp.send_shortcut` reaches the target window; shifted text types; one stop key kills a session — **done**, 42 tests, live end-to-end with a scripted brain |
 | 3b | Pointer: AT-SPI element actions, or virtual-pointer clicks | a click lands without an element tree, or background clicks go through AT-SPI |
 | 4 | Overlay: companion + popover + mode switch | visible, theme-aware, stops cleanly |
 | 5 | Voice: PTT keybind, mic -> brain, local STT | "scroll down" by voice, no key on the model |
@@ -96,6 +96,14 @@ as upstream names; forking is not a rename refactor.
   Ctrl-D closed a window that did **not** have focus, and
   `Swoop 1!_+?~ (A)` typed into another non-focused window byte for byte.
   Both windows were torn down by PID; no close dispatch was used.
+- Live end-to-end (scripted brain, real client, background mode, private
+  capture): session created, the brain's `type "Swoop1"` and `press return`
+  landed in the target window while focus stayed on another app, and one
+  `swoop stop` ended the session in **104 ms** during a 60 s `wait`.
+- A scaled output (1920x1080 at 1.25, so 1536x864 in points) initially made
+  every grab refuse: Hyprland reports physical size and scale, and grim follows
+  the output scale. Whole-monitor grabs use `grim -s 1`; Private frames are
+  composed at the output scale.
 - `hdmi`/`scale`: Hyprland reports logical size (1920x1080 at scale 1.25) and
   grim returns that same size, so no frame/point mapping is needed. Verified,
   because a mismatch here sends every click to the wrong place.
@@ -132,6 +140,20 @@ as upstream names; forking is not a rename refactor.
   so it is not obvious which windows a selector catches. The verify script now
   records the PID of every window it spawns and kills that; it composes no close
   dispatch at all. (Symptom that led here: scratch windows closed in a group.)
+- **`grim -T` captures one toplevel, and that is what Private mode needs.**
+  `grim -T <stableId>` returned 960x1048 for a window Hyprland reports as
+  768x838 points at scale 1.25 — the window alone, no wallpaper, no bar, no
+  notification surface, and no way for another window to appear in it. The
+  stable id is `stableId` in `hyprctl -j clients`. `-s 1` is ignored with `-T`,
+  hence composing at the output scale.
+- **An AX error kills the whole task.** The brain asks for an element tree at
+  session start; returning an error from `tree` aborted the task with
+  "command failed or denied" before any input was posted. An empty table is the
+  answer that makes the planner fall back to coordinates.
+- **A `wait` blocked the stop.** `post` ran synchronously, so the stop socket
+  was only read between commands: `swoop stop` during a long wait did nothing
+  until it finished. The listener now runs on its own thread, sets a flag, and
+  the input backend sleeps in 25 ms slices that check it (measured: 104 ms).
 - **There is no pointer dispatcher.** `hl.dsp.cursor` is only
   `{move, move_to_corner}`. A click needs a virtual pointer (which moves the
   visible cursor, so never in background mode) or an AT-SPI element action.

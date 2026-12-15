@@ -35,6 +35,27 @@ pub struct Window {
     pub mapped: bool,
     #[serde(default)]
     pub hidden: bool,
+    /// Hyprland's stable toplevel identifier, which `grim -T` captures. Unlike
+    /// the address it survives the window being re-created.
+    #[serde(default, rename = "stableId")]
+    pub stable_id: String,
+}
+
+impl Monitor {
+    /// Hyprland reports the physical size and the output scale; windows and
+    /// the compositor's own layout use points, so this is what frames of the
+    /// whole monitor must be measured in.
+    pub fn scale(&self) -> f64 {
+        if self.scale > 0.0 { self.scale } else { 1.0 }
+    }
+
+    pub fn logical_width(&self) -> f64 {
+        self.width / self.scale()
+    }
+
+    pub fn logical_height(&self) -> f64 {
+        self.height / self.scale()
+    }
 }
 
 impl Window {
@@ -93,10 +114,29 @@ pub fn active_window() -> Result<Option<Window>, String> {
         .map_err(|e| format!("unexpected `hyprctl -j activewindow` output: {e}"))
 }
 
+/// One window as a binary PPM. This is the only capture that cannot include
+/// anything but the window's own pixels, which is exactly what Private mode
+/// promises.
+pub fn grab_toplevel(identifier: &str) -> Result<crate::pixels::Canvas, String> {
+    let out = Command::new("grim")
+        .args(["-T", identifier, "-t", "ppm", "-"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| format!("cannot run grim ({e}): install grim (Omarchy ships it)"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "grim could not capture window {identifier}: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    crate::pixels::parse_ppm(&out.stdout)
+}
+
 /// One monitor as a binary PPM, straight into memory (no temp file).
 pub fn grab_ppm(output: &str) -> Result<crate::pixels::Canvas, String> {
     let out = Command::new("grim")
-        .args(["-o", output, "-t", "ppm", "-"])
+        .args(["-o", output, "-s", "1", "-t", "ppm", "-"])
         .stdin(Stdio::null())
         .stderr(Stdio::piped())
         .output()

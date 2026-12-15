@@ -11,9 +11,10 @@ upstream's and stay mergeable; the client is new.
 **Status: slice 3.** Dry-run is the default and posts nothing. With
 `--mode background --private NAME` it acts in that one app: shortcuts and text
 both through Hyprland's own injection, addressed at the window so neither takes
-focus, plus a stop socket you bind to a key. Clicks are refused until slice 3b
-(no pointer dispatcher exists on Hyprland). See [FORK.md](FORK.md) and
-[clients/swoop](clients/swoop).
+focus, plus a stop socket you bind to a key. Private mode captures that app's own
+windows (`grim -T`), so its frames cannot contain another window at all. Clicks
+are refused until slice 3b (no pointer dispatcher exists on Hyprland). See
+[FORK.md](FORK.md) and [clients/swoop](clients/swoop).
 
 ## Try it
 
@@ -63,9 +64,9 @@ stop is a socket instead.
 ## What is not built yet
 
 Clicks (slice 3b: AT-SPI element actions, or a virtual pointer in drive mode),
-the overlay companion, voice, and Private mode. Private mode refuses rather than
-pretending: Hyprland's portal will not say which process owns the window you
-pick, so a "Private" frame could contain anything.
+the overlay companion, and voice. Accessibility is not wired: the client answers
+an element query with an empty table, which makes the planner fall back to
+coordinates instead of aborting the task.
 
 ## Permissions and privacy
 

@@ -11,7 +11,8 @@
 //!   not used: it silently drops uppercase, digits and symbols on this build.
 //! - [`stop`]: a stop socket bound to a Hyprland key, standing in for the
 //!   Esc-twice monitor that Wayland cannot provide.
-//! - [`ax`]: AT-SPI, still refused (slice 3b).
+//! - [`ax`]: AT-SPI is slice 3b; it answers with an empty tree (so the brain
+//!   uses coordinates) and refuses element actions.
 //!
 //! Dry-run is the default and posts nothing. Acting needs `--private NAME`
 //! (background mode acts in one app) and a bound stop socket.
@@ -26,11 +27,12 @@ pub mod pixels;
 pub mod proc_probe;
 pub mod stop;
 
+use std::sync::atomic::AtomicBool;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use freefall_client_core::backend::Backends;
 use freefall_client_core::privacy::TargetBinding;
-use freefall_client_core::runner::{Args, FAKE_TARGET, RunHooks, parse_args, run_with};
+use freefall_client_core::runner::{Args, FAKE_TARGET, RunHooks, parse_args, run_with_output};
 use freefall_client_core::session::UserMonitor;
 
 use stop::StopChannel;
@@ -71,11 +73,15 @@ pub fn disclosure(a: &Args) -> String {
     )
 }
 
-pub fn backends(class: Option<String>) -> Result<Backends, String> {
+pub fn backends(
+    class: Option<String>,
+    target: Option<TargetBinding>,
+    stop: Option<std::sync::Arc<AtomicBool>>,
+) -> Result<Backends, String> {
     Ok(Backends {
-        capture: Box::new(capture::HyprlandCapture::new()?),
+        capture: Box::new(capture::HyprlandCapture::new(target)?),
         ax: Box::new(ax::NoAccessibility),
-        input: Box::new(input::HyprlandInput { class }),
+        input: Box::new(input::HyprlandInput { class, stop }),
         probe: Box::new(proc_probe::ProcProbe),
     })
 }
@@ -140,7 +146,7 @@ pub fn main() -> i32 {
     if args.first().map(String::as_str) == Some("type") {
         return match args.as_slice() {
             [_, class, text, ..] => {
-                let input = input::HyprlandInput { class: Some(class.clone()) };
+                let input = input::HyprlandInput { class: Some(class.clone()), stop: None };
                 match input.type_text(text) {
                     Ok(()) => 0,
                     Err(e) => {
@@ -184,10 +190,16 @@ pub fn main() -> i32 {
     }
     // Acting without a way to stop is not allowed. The socket is the stop.
     let mut stop_channel = None;
+    let mut stop_flag = None;
     if !a.mode.posts_nothing() {
         let path = stop::path();
         match StopChannel::bind(&path) {
-            Ok(c) => stop_channel = Some(c),
+            Ok(c) => {
+                // The input backend checks this while it waits, so a stop does
+                // not have to wait for the current command to finish.
+                stop_flag = Some(c.stopped_flag());
+                stop_channel = Some(c);
+            }
             Err(e) => {
                 eprintln!("{e}");
                 return 2;
@@ -202,7 +214,11 @@ pub fn main() -> i32 {
     }
     eprintln!("{}", disclosure(&a));
 
-    let backends = match backends(bound.as_ref().map(|b| b.class.clone())) {
+    let backends = match backends(
+        bound.as_ref().map(|b| b.class.clone()),
+        bound.as_ref().map(|b| b.binding),
+        stop_flag,
+    ) {
         Ok(b) => b,
         Err(e) => {
             eprintln!("{e}");
@@ -224,13 +240,10 @@ pub fn main() -> i32 {
         target: bound.as_ref().map(|b| b.binding).unwrap_or(FAKE_TARGET),
         user_events: monitor,
     };
-    match run_with(CLIENT_NAME, &a, backends, hooks) {
-        Ok(lines) => {
-            for l in lines {
-                println!("{l}");
-            }
-            0
-        }
+    // Stream lines as they happen: a task that fails half way still shows
+    // which command failed and why, instead of buffering until the end.
+    match run_with_output(CLIENT_NAME, &a, backends, hooks, |line| println!("{line}")) {
+        Ok(()) => 0,
         Err(e) => {
             eprintln!("error: {e}");
             1

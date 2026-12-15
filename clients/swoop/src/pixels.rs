@@ -24,7 +24,26 @@ impl Canvas {
         Ok(Canvas { width, height, rgb })
     }
 
-    /// The `[x, y, w, h]` area, clipped to the image.
+    /// Copy `src` in at (x, y), clipping to this image.
+    pub fn blit(&mut self, src: &Canvas, x: i64, y: i64) {
+        for sy in 0..src.height as i64 {
+            let dy = y + sy;
+            if dy < 0 || dy >= self.height as i64 {
+                continue;
+            }
+            let sx0 = (-x).max(0).min(src.width as i64);
+            let sx1 = (self.width as i64 - x).max(0).min(src.width as i64);
+            if sx1 <= sx0 {
+                continue;
+            }
+            let n = (sx1 - sx0) as usize;
+            let s = (sy as usize * src.width as usize + sx0 as usize) * 3;
+            let d = (dy as usize * self.width as usize + (x + sx0) as usize) * 3;
+            self.rgb[d..d + n * 3].copy_from_slice(&src.rgb[s..s + n * 3]);
+        }
+    }
+
+    /// `[x, y, w, h]` area, clipped to the image.
     pub fn crop(&self, rect: [i64; 4]) -> Canvas {
         let x1 = rect[0].clamp(0, self.width as i64);
         let y1 = rect[1].clamp(0, self.height as i64);
@@ -134,6 +153,20 @@ pub fn parse_ppm(data: &[u8]) -> Result<Canvas, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blit_clips_at_every_edge() {
+        let px = |c: &Canvas, x: usize, y: usize| c.rgb[(y * 3 + x) * 3];
+        let src = Canvas::new(2, 2, vec![1; 12]).unwrap();
+        let mut dst = Canvas::new(3, 3, vec![0; 27]).unwrap();
+        dst.blit(&src, 2, 2); // only (2,2) fits
+        assert_eq!(px(&dst, 2, 2), 1);
+        assert_eq!(px(&dst, 1, 1), 0);
+        let mut dst = Canvas::new(3, 3, vec![0; 27]).unwrap();
+        dst.blit(&src, -1, -1); // only (0,0) fits
+        assert_eq!(px(&dst, 0, 0), 1);
+        assert_eq!(px(&dst, 1, 0), 0);
+    }
 
     #[test]
     fn parses_ppm_with_a_comment() {

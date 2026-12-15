@@ -15,16 +15,26 @@
 //! request; the client turns it into the two Escapes the core's kill switch
 //! wants, so the effect the user expects (everything stops now) is the effect
 //! they get, without a global key grab.
+//!
+//! The listener runs on its own thread for one reason: a command may contain a
+//! `wait`, and the session posts commands synchronously. If the socket were
+//! only read between commands, a stop pressed during a ten-second wait would
+//! do nothing for ten seconds, which is not what "stop" means. The thread sets
+//! a flag that the input backend checks while it sleeps.
 
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::FileTypeExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
 
 use freefall_client_core::safety::{UserEvent, UserEventKind};
 
 const NAME: &str = "swoop-stop.sock";
 const MAX_REQUESTS_PER_POLL: usize = 8;
+/// How often the listener thread wakes to notice a shutdown.
+const ACCEPT_POLL: std::time::Duration = std::time::Duration::from_millis(20);
 
 /// Where the socket lives: the user's runtime dir, or a uid-scoped temp path.
 pub fn path() -> PathBuf {
@@ -43,7 +53,12 @@ fn current_uid() -> u32 {
 
 #[derive(Debug)]
 pub struct StopChannel {
-    listener: UnixListener,
+    /// Set on the first request and never cleared: the session ends, and a
+    /// half-stopped one is worse than a stopped one.
+    stopped: Arc<AtomicBool>,
+    requests: Arc<AtomicUsize>,
+    shutdown: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
     pub path: PathBuf,
 }
 
@@ -71,8 +86,36 @@ impl StopChannel {
         listener
             .set_nonblocking(true)
             .map_err(|e| format!("cannot make the stop socket non-blocking: {e}"))?;
+        let accept = listener
+            .try_clone()
+            .map_err(|e| format!("cannot share the stop socket: {e}"))?;
+
+        let stopped = Arc::new(AtomicBool::new(false));
+        let requests = Arc::new(AtomicUsize::new(0));
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let (s, r, d) = (stopped.clone(), requests.clone(), shutdown.clone());
+        let thread = std::thread::spawn(move || {
+            while !d.load(Ordering::Relaxed) {
+                match accept.accept() {
+                    Ok((mut stream, _)) => {
+                        let mut buf = [0u8; 16];
+                        let _ = stream.read(&mut buf);
+                        r.fetch_add(1, Ordering::Relaxed);
+                        s.store(true, Ordering::Relaxed);
+                        // If the session is mid-wait, the input backend is
+                        // about to abort it; a stop also arrives at once if it
+                        // is between commands.
+                    }
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => std::thread::sleep(ACCEPT_POLL),
+                    Err(_) => break,
+                }
+            }
+        });
         Ok(StopChannel {
-            listener,
+            stopped,
+            requests,
+            shutdown,
+            thread: Some(thread),
             path: path.to_path_buf(),
         })
     }
@@ -80,19 +123,13 @@ impl StopChannel {
     /// Requests received since the last call, capped so a flood cannot starve
     /// the session loop.
     pub fn drain(&mut self) -> usize {
-        let mut n = 0;
-        while n < MAX_REQUESTS_PER_POLL {
-            match self.listener.accept() {
-                Ok((mut stream, _)) => {
-                    let mut buf = [0u8; 16];
-                    let _ = stream.read(&mut buf);
-                    n += 1;
-                }
-                Err(e) if e.kind() == ErrorKind::WouldBlock => break,
-                Err(_) => break,
-            }
-        }
-        n
+        self.requests.swap(0, Ordering::Relaxed).min(MAX_REQUESTS_PER_POLL)
+    }
+
+    /// A flag the input backend can check while it waits, so a stop does not
+    /// have to wait for the command to finish.
+    pub fn stopped_flag(&self) -> Arc<AtomicBool> {
+        self.stopped.clone()
     }
 
     /// The core's kill switch wants two Escapes inside its one-second window;
@@ -118,6 +155,10 @@ impl StopChannel {
 
 impl Drop for StopChannel {
     fn drop(&mut self) {
+        self.shutdown.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
         let _ = std::fs::remove_file(&self.path);
     }
 }
@@ -139,14 +180,29 @@ mod tests {
         PathBuf::from(format!("/tmp/swoop-stop-test-{tag}-{}.sock", std::process::id()))
     }
 
+    /// The listener accepts on its own thread, so a request is not visible in
+    /// the same instant it is sent. Poll, with a deadline, like the session.
+    fn wait_requests(ch: &mut StopChannel, want: usize) -> usize {
+        let mut got = 0;
+        for _ in 0..100 {
+            got += ch.drain();
+            if got >= want {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        got
+    }
+
     #[test]
     fn a_request_stops_a_running_client() {
         let p = temp_path("basic");
         let mut ch = StopChannel::bind(&p).unwrap();
         assert_eq!(ch.drain(), 0, "nothing sent yet");
         request_stop(&p).unwrap();
-        assert_eq!(ch.drain(), 1);
+        assert_eq!(wait_requests(&mut ch, 1), 1);
         assert_eq!(ch.drain(), 0, "a request is consumed once");
+        assert!(ch.stopped_flag().load(Ordering::Relaxed));
     }
 
     #[test]
@@ -173,7 +229,7 @@ mod tests {
         let mut ch = StopChannel::bind(&p).unwrap();
         request_stop(&p).unwrap();
         request_stop(&p).unwrap();
-        assert_eq!(ch.drain(), 2);
+        assert_eq!(wait_requests(&mut ch, 2), 2);
     }
 
     #[test]

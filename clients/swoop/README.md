@@ -60,26 +60,37 @@ client. Omarchy is not generic: it is Hyprland, and Hyprland implements
 wlr-screencopy, which `grim` drives with no consent dialog per run.
 
 `hyprctl -j` supplies monitors and windows; `/proc` supplies process identity.
-Coordinates in `hyprctl` output and pixels in `grim` output are both logical, so
-one frame pixel is one screen point — no scale mapping between what the model
-sees and where a click lands. That equivalence is checked in `capture.rs` and
-fails closed if grim ever returns a size the monitor does not report.
+Window rects are in points, so a full-screen grab uses `grim -s 1` and every
+frame pixel is one point — no scale mapping between what the model sees and
+where a click lands. A scaled output makes that easy to get wrong: Hyprland
+reports the physical size (1920x1080) plus a scale (1.25), while its own layout
+is 1536x864. `capture.rs` derives the logical size, asks grim for logical
+pixels, and fails closed if the frame size and the monitor disagree.
+
+Private frames are one `grim -T` per toplevel of the bound app. Those come back
+in physical pixels, so they are composed at the output scale onto a canvas the
+size of the plan's region; the core's region-to-frame mapping is what keeps
+points and pixels in step. Publicly, the promise is the same either way: a
+Private frame contains only that app's own surfaces.
 
 Measured on an integrated GPU at 1920x1080: 24 ms per frame, 6 MB PPM in
 memory, downscaled and JPEG-encoded before it goes on the wire.
 
 ## What is refused on purpose
 
-- **Private mode.** Upstream gets one app's windows from X11 Composite (X11
-  only) or from the portal's window source, where the compositor streams one
-  window. Hyprland's portal will not say which process owns the picked window,
-  so a "Private" frame could contain anything. Capturing the whole screen and
-  calling it Private would be a lie; `grab` returns an error instead.
+- **Private mode via the portal.** Not used. The ScreenCast window source will
+  not say which process owns the picked window, so trusting it would fail open.
+  Private frames are built from the bound app's own toplevels instead
+  (`grim -T` per window, composed at the window's coordinates), which cannot
+  include a notification, the dock, or another window even when they are drawn
+  on top.
 - **Acting.** `--mode background` and `drive` refuse without a target app
   (`--private NAME`), and refuse without a bound stop socket. Those are the two
   things that keep acting safe, so the refusal is the feature.
-- **Accessibility.** `tree`/`act` report that AT-SPI is not wired; the planner
-  acts by coordinates rather than on numbers that mean nothing.
+- **Accessibility.** `act` refuses because AT-SPI is not wired, and `tree`
+  answers with an empty table. The brain asks every session; an error there
+  aborts the whole task, while an empty table makes the planner use
+  coordinates. Returning elements that cannot be read would be the lie.
 
 ## Why not wtype
 
