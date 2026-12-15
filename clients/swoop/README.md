@@ -135,6 +135,10 @@ reports the physical size (1920x1080) plus a scale (1.25), while its own layout
 is 1536x864. `capture.rs` derives the logical size, asks grim for logical
 pixels, and fails closed if the frame size and the monitor disagree.
 
+Display selection: a bound target's monitor is ordered first (the session
+always asks for display 1), so a target on a second output captures and
+acts like a first-output one.
+
 Unchanged frames are gated: the fitted frame is hashed, and an identical
 repeat (same display, region, owner, size) goes out as a heartbeat meta
 only — no JPEG re-sent. `SWOOP_CAPTURE_LOG=1` logs every capture decision.

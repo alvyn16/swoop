@@ -94,7 +94,7 @@ run real local STT. Both additive, both upstreamable the same way.
 |---|---|---|
 | 0 | Fork, decisions, build | `swoop` branch, this file, brain runs — **done** |
 | 1 | Skeleton client: connect, capture, observe, dry-run only | real frames reach the brain, nothing posted — **done**, 10 tests, 24 ms/frame |
-| 2 | Capture polish: change-gated, multi-monitor, Private mode | Private mode per window + change-gating (heartbeat instead of re-sent JPEGs) — **done**; multi-monitor still open (one output on this machine) |
+| 2 | Capture polish: change-gated, multi-monitor, Private mode | Private mode per window + change-gating (heartbeat instead of re-sent JPEGs) + multi-monitor display ordering — **done** (virtual second output live proof; physical second displays use the same path) |
 | 3 | Act: shortcuts, text, stop key | `hl.dsp.send_shortcut` reaches the target window; shifted text types; one stop key kills a session — **done**, 42 tests, live end-to-end with a scripted brain |
 | 3b | Accessibility: AT-SPI element actions | `press #N`, `type #N` and `focus #N` act on the bound app's elements without pointer or focus — **done**, live end-to-end on a GTK4 window; coordinate clicks are drive-mode only (blocker recorded below) |
 | 4 | Overlay: companion + popover + mode switch | companion tracks the session; popover switches mode, takes a typed task, hands focus back, and is summoned by keybind at launch — **started**: all proven live (66 tests); glyph rendering in the task bar (length bar today) still open |

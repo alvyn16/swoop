@@ -11,6 +11,11 @@
 //! window's own rect, and `grim -T` returns physical pixels, which the core's
 //! region-to-frame mapping accounts for.
 //!
+//! Display selection: the core session always asks for display 1, so when
+//! the session is bound to a target, the monitor holding that target's
+//! window is ordered first — a target on a second output would otherwise
+//! be invisible to plan_capture (its rect never intersects display 1).
+//!
 //! Change gating: the fitted frame is hashed, and a frame identical to the
 //! previous one for the same display/region/owner is reported `unchanged`
 //! with no JPEG — core sends only a heartbeat meta on the previous frame's
@@ -51,6 +56,32 @@ struct GateKey {
     hash: u64,
 }
 
+/// Move the monitor holding the target's first on-screen window (by its
+/// centre) to the front, keeping the rest in Hyprland's order. No target,
+/// no such window, or a window off every monitor: order unchanged.
+fn order_for_target(
+    mut monitors: Vec<hypr::Monitor>,
+    windows: &[hypr::Window],
+    target: Option<TargetBinding>,
+) -> Vec<hypr::Monitor> {
+    let Some(t) = target else { return monitors };
+    let Some(w) = windows.iter().find(|w| w.pid == t.pid && w.on_screen()) else {
+        return monitors;
+    };
+    let (cx, cy) = (w.at[0] + w.size[0] / 2.0, w.at[1] + w.size[1] / 2.0);
+    let idx = monitors.iter().position(|m| {
+        cx >= m.x && cx < m.x + m.logical_width() && cy >= m.y && cy < m.y + m.logical_height()
+    });
+    match idx {
+        Some(1..) => {
+            let m = monitors.remove(idx.unwrap());
+            monitors.insert(0, m);
+        }
+        _ => {}
+    }
+    monitors
+}
+
 /// FNV-1a over the frame's RGB bytes. Collision risk is acceptable for a
 /// gate (a collision sends a heartbeat instead of a frame one capture
 /// late); what matters is that equal pixels always hash equal.
@@ -76,6 +107,9 @@ impl HyprlandCapture {
                 return Err(format!("monitor {} reports a zero size", m.name));
             }
         }
+        // Bound target first: display 1 must be the monitor the target
+        // window is on (see module doc).
+        let monitors = order_for_target(monitors, &hypr::windows().unwrap_or_default(), target);
         Ok(HyprlandCapture {
             monitors,
             target,
@@ -361,6 +395,59 @@ mod tests {
         let mut moved = first.clone();
         moved.region_bits[0] = 1;
         assert!(gate_changed(Some(&first), &moved), "moved region sends");
+    }
+
+    fn mon(id: i64, name: &str, x: f64, y: f64, w: f64, h: f64, scale: f64) -> hypr::Monitor {
+        hypr::Monitor {
+            id,
+            name: name.into(),
+            x,
+            y,
+            width: w,
+            height: h,
+            scale,
+            focused: false,
+        }
+    }
+
+    fn win_at(pid: u32, at: [f64; 2], size: [f64; 2]) -> hypr::Window {
+        hypr::Window {
+            address: String::new(),
+            pid,
+            class: "app".into(),
+            title: String::new(),
+            at,
+            size,
+            mapped: true,
+            hidden: false,
+            xwayland: false,
+            stable_id: "1".into(),
+        }
+    }
+
+    #[test]
+    fn the_targets_monitor_comes_first() {
+        // eDP-like 1536x864 logical at 0,0; second output logical 960x540
+        // (1920x1080 physical at scale 2) starting at x=1536.
+        let mons = vec![
+            mon(0, "eDP-1", 0.0, 0.0, 1920.0, 1080.0, 1.25),
+            mon(1, "HEADLESS-2", 1536.0, 0.0, 1920.0, 1080.0, 2.0),
+        ];
+        let target = TargetBinding { pid: 7, start_time: 1 };
+        // Window centred on the second monitor.
+        let wins = [win_at(7, [1600.0, 100.0], [400.0, 300.0])];
+        let got = order_for_target(mons.clone(), &wins, Some(target));
+        assert_eq!(got[0].name, "HEADLESS-2");
+        assert_eq!(got[1].name, "eDP-1");
+        // No target / no matching window: order untouched.
+        assert_eq!(order_for_target(mons.clone(), &wins, None)[0].name, "eDP-1");
+        assert_eq!(
+            order_for_target(mons.clone(), &[win_at(9, [1600.0, 100.0], [400.0, 300.0])], Some(target))[0].name,
+            "eDP-1"
+        );
+        // Centre decides for a straddling window: 1500+100=1600 -> second.
+        let straddle = [win_at(7, [1500.0, 100.0], [200.0, 300.0])];
+        assert_eq!(order_for_target(mons, &straddle, Some(target))[0].name, "HEADLESS-2");
     }
 
     #[test]
