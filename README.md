@@ -53,6 +53,7 @@ clients/swoop/scripts/verify-popover.sh # mode-switch popover: keyboard + focus 
 clients/swoop/scripts/verify-popover-session.sh # popover picks the mode at launch
 clients/swoop/scripts/verify-voice.sh   # dictated phrase -> whisper-local -> task
 clients/swoop/scripts/verify-voice-ptt.sh # press/release push-to-talk split
+clients/swoop/scripts/verify-change-gated.sh # static screen held as heartbeats
 ```
 
 With a real model, run the brain from the Python package:

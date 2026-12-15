@@ -156,6 +156,15 @@ impl Capture for HyprlandCapture {
             height,
             hash: canvas_hash(&small.rgb),
         };
+        if std::env::var_os("SWOOP_CAPTURE_LOG").is_some() {
+            eprintln!(
+                "capture: display {display} {} hash={:016x} {}x{}",
+                if gate_changed(self.last_sent.as_ref(), &key) { "changed" } else { "held" },
+                key.hash,
+                width,
+                height
+            );
+        }
         if !gate_changed(self.last_sent.as_ref(), &key) {
             eprintln!("capture: unchanged frame held (display {display}, heartbeat only)");
             return Ok(Frame {

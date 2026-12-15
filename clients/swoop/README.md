@@ -125,6 +125,10 @@ reports the physical size (1920x1080) plus a scale (1.25), while its own layout
 is 1536x864. `capture.rs` derives the logical size, asks grim for logical
 pixels, and fails closed if the frame size and the monitor disagree.
 
+Unchanged frames are gated: the fitted frame is hashed, and an identical
+repeat (same display, region, owner, size) goes out as a heartbeat meta
+only — no JPEG re-sent. `SWOOP_CAPTURE_LOG=1` logs every capture decision.
+
 Private frames are one `grim -T` per toplevel of the bound app. Those come back
 in physical pixels, so they are composed at the output scale onto a canvas the
 size of the plan's region; the core's region-to-frame mapping is what keeps

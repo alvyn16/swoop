@@ -94,7 +94,7 @@ run real local STT. Both additive, both upstreamable the same way.
 |---|---|---|
 | 0 | Fork, decisions, build | `swoop` branch, this file, brain runs — **done** |
 | 1 | Skeleton client: connect, capture, observe, dry-run only | real frames reach the brain, nothing posted — **done**, 10 tests, 24 ms/frame |
-| 2 | Capture polish: change-gated, multi-monitor, Private mode | Private mode captured per window — **done**; change-gating and multi-monitor still open |
+| 2 | Capture polish: change-gated, multi-monitor, Private mode | Private mode per window + change-gating (heartbeat instead of re-sent JPEGs) — **done**; multi-monitor still open (one output on this machine) |
 | 3 | Act: shortcuts, text, stop key | `hl.dsp.send_shortcut` reaches the target window; shifted text types; one stop key kills a session — **done**, 42 tests, live end-to-end with a scripted brain |
 | 3b | Accessibility: AT-SPI element actions | `press #N`, `type #N` and `focus #N` act on the bound app's elements without pointer or focus — **done**, 46 tests, live end-to-end on a GTK4 window; coordinate clicks (drive mode) still refused |
 | 4 | Overlay: companion + popover + mode switch | companion tracks the session; popover switches mode by keyboard, hands focus back, and chooses the session mode at launch — **started**: both proven live (57 tests); task field in the popover and summon-by-keybind still open |
@@ -345,6 +345,17 @@ run real local STT. Both additive, both upstreamable the same way.
   monitor, arrives clipping (33% of samples at full scale even at 25%
   playback volume) and whisper hears mush ("[MUSIC PLAYING]") — the chain
   destroys the signal before swoop sees it; measured, not guessed.
+- Change-gated capture live (`scripts/verify-change-gated.sh`): a static
+  private target produced heartbeat holds at the 1 s capture cadence
+  instead of JPEGs; typing into it sent exactly one real frame and gating
+  re-armed. Two findings shaped the proof: `wait` lines are a noop in core
+  (`posts_input()` is false for them) and the brain clamps one wait to
+  10 s, so neither keeps a session pending long enough to capture in —
+  the script holds the session open with the fake provider's first-token
+  delay (`FREEFALL_FAKE_TTFT_MS`) instead. Also measured: the runner's
+  pump loop spins (recv returns instantly instead of waiting out its
+  100 ms), burning CPU while a session pends; cadence is wall-clock based
+  so gating is unaffected, but the spin is upstream's to fix.
 - **There is no pointer dispatcher.** `hl.dsp.cursor` is only
   `{move, move_to_corner}`. A click needs a virtual pointer (which moves the
   visible cursor, so never in background mode) or an AT-SPI element action.
