@@ -1,0 +1,18 @@
+[package]
+name = "freefall-omarchy"
+description = "Freefall client for Omarchy (Arch + Hyprland, Wayland): capture through wlr-screencopy, input through wtype and hyprctl."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "omarchy-agent"
+path = "src/main.rs"
+
+[dependencies]
+freefall-client-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+jpeg-encoder = "=0.6.1"
