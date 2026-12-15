@@ -98,7 +98,7 @@ run real local STT. Both additive, both upstreamable the same way.
 | 3 | Act: shortcuts, text, stop key | `hl.dsp.send_shortcut` reaches the target window; shifted text types; one stop key kills a session — **done**, 42 tests, live end-to-end with a scripted brain |
 | 3b | Accessibility: AT-SPI element actions | `press #N`, `type #N` and `focus #N` act on the bound app's elements without pointer or focus — **done**, live end-to-end on a GTK4 window; coordinate clicks are drive-mode only (blocker recorded below) |
 | 4 | Overlay: companion + popover + mode switch | companion tracks the session; popover switches mode, takes a typed task (5x7 glyphs rendered), hands focus back, and is summoned by keybind at launch — **started**: all proven live (67 tests) |
-| 5 | Voice: PTT keybind, mic -> brain, local STT | "scroll down" by voice, no key on the model — **started**: one-shot voice + press/release split proven live (62 tests); human-dictated phrase **blocked on this machine's mic input** (internal mic rails at any gain — see finding) |
+| 5 | Voice: PTT keybind, mic -> brain, local STT | "scroll down" by voice, no key on the model — **started**: one-shot + press/release proven; human phrase reached the brain (transcript "search", task completed) through interference that garbles long phrases — clean dictation needs a working mic input (see finding) |
 | 6 | Safety pass + packaging | irreversible-action gate verified; installable — **both started**: swoop 0.2.0 installed system-wide here (AUR submission still open); safety gate re-verified live (confirm-deny + hard-deny, `verify-safety.sh`) |
 
 ## Measured on this machine

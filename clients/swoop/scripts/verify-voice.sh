@@ -30,6 +30,7 @@ BIN=${SWOOP_BIN:-$ROOT/clients/target/debug/swoop}
 CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/swoop-voice"
 SERVER_BIN=$CACHE/whisper.cpp/build/bin/whisper-server
 MODEL=$CACHE/ggml-tiny.en.bin
+[ -f "$CACHE/ggml-base.en.bin" ] && MODEL=$CACHE/ggml-base.en.bin
 JFK=$CACHE/jfk.wav
 DIR=$(mktemp -d)
 PIDS=()
