@@ -95,7 +95,7 @@ extend this deviation without recording it here the same way.
 | 3b | Accessibility: AT-SPI element actions | `press #N`, `type #N` and `focus #N` act on the bound app's elements without pointer or focus — **done**, 46 tests, live end-to-end on a GTK4 window; coordinate clicks (drive mode) still refused |
 | 4 | Overlay: companion + popover + mode switch | companion visible, theme-aware, stops cleanly, tracks the session — **started**: standalone + session-wired companion proven live (53 tests); popover and mode switch still open |
 | 5 | Voice: PTT keybind, mic -> brain, local STT | "scroll down" by voice, no key on the model |
-| 6 | Safety pass + packaging | irreversible-action gate verified; installable |
+| 6 | Safety pass + packaging | irreversible-action gate verified; installable — **packaging started**: `packaging/PKGBUILD` builds `swoop-0.1.0-1` from the `v0.1.0` tag tarball, proven by staging extraction + running the staged binary; system install/AUR and the full safety re-verification still open |
 
 ## Measured on this machine
 
@@ -290,6 +290,16 @@ extend this deviation without recording it here the same way.
   `hyprctl -j layers` (and fades it in) before the first buffer lands, so a
   screenshot check must poll the pixel, not sample once (first sample caught
   a 19% fade blend; settled frame is exact, 160x28 magenta pixels).
+- Packaging proof (`packaging/`, tag `v0.1.0`): `makepkg -f --nodeps`
+  downloaded the GitHub tag tarball, release-built (`--locked`, clients/
+  workspace), and produced a 1.2 MB package containing only `usr/bin/swoop`,
+  the desktop entry, the icon and the licence. Extracted to a staging dir
+  (never installed system-wide here), the staged binary ran the overlay
+  smoke (theme accent #8d8d8d, exit 0) and the no-session `stop` error
+  (exit 1). `--nodeps` because this box gets cargo from rustup, not the
+  `cargo` pacman package makepkg checks for; the PKGBUILD's declared
+  depends are the truthful runtime set (grim, hyprland, at-spi2-core —
+  the binary itself links only libc/libgcc).
 - **There is no pointer dispatcher.** `hl.dsp.cursor` is only
   `{move, move_to_corner}`. A click needs a virtual pointer (which moves the
   visible cursor, so never in background mode) or an AT-SPI element action.

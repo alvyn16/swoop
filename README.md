@@ -16,6 +16,16 @@ element, no pointer). Private mode captures that app's own windows (`grim -T`),
 so its frames cannot contain another window at all. A stop socket is bound to a
 key. See [FORK.md](FORK.md) and [clients/swoop](clients/swoop).
 
+## Install on Omarchy
+
+```sh
+cd packaging && makepkg -si   # builds swoop 0.1.0 from the v0.1.0 tag tarball
+```
+
+That installs `/usr/bin/swoop`, a launcher entry and the icon. The desktop
+entry opens a terminal on `swoop --help` for now (the launcher popover is
+slice 4); the binary is the terminal client in the next section.
+
 ## Try it
 
 ```sh
