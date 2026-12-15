@@ -72,12 +72,9 @@ fn order_for_target(
     let idx = monitors.iter().position(|m| {
         cx >= m.x && cx < m.x + m.logical_width() && cy >= m.y && cy < m.y + m.logical_height()
     });
-    match idx {
-        Some(1..) => {
-            let m = monitors.remove(idx.unwrap());
-            monitors.insert(0, m);
-        }
-        _ => {}
+    if let Some(idx) = idx.filter(|&i| i > 0) {
+        let m = monitors.remove(idx);
+        monitors.insert(0, m);
     }
     monitors
 }

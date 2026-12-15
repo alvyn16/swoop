@@ -60,7 +60,11 @@ pub const SEG_GAP: i32 = 8;
 pub const TASK_X0: i32 = 8;
 pub const TASK_Y: i32 = 106;
 pub const TASK_H: i32 = 16;
-pub const TASK_CHAR_W: i32 = 6;
+pub const TASK_CHAR_W: i32 = 12;
+/// Glyph scale for the task bar (a 5x7 font at 2x = 10x14 px per char).
+pub const GLYPH_SCALE: i32 = 2;
+/// Fallback task-text colour when the theme names no foreground.
+pub const DEFAULT_FG: [u8; 3] = [0xcd, 0xd6, 0xf4];
 pub const TASK_MAX_CHARS: usize = 120;
 pub const DEFAULT_BG: [u8; 3] = [0x1e, 0x1e, 0x2e];
 pub const DEFAULT_MUTED: [u8; 3] = [0x45, 0x47, 0x5a];
@@ -212,9 +216,7 @@ struct State {
     editing: bool,
     shift: bool,
     popover_file: Option<std::fs::File>,
-    pop_bg: [u8; 3],
-    pop_accent: [u8; 3],
-    pop_muted: [u8; 3],
+    pop_colors: PopoverColors,
 }
 
 impl State {
@@ -694,29 +696,141 @@ fn fill_rect(px: &mut [u8], x: i32, y: i32, w: i32, h: i32, color: [u8; 3]) {
 /// The popover's one frame: background, an accent title strip, and one
 /// segment per mode with the selected one in accent and the rest muted.
 /// Segment geometry is the SEG_* constants (the verify script samples them).
-fn draw_popover(
-    px: &mut [u8],
-    selected: usize,
-    task_len: usize,
-    editing: bool,
+/// A 5x7 bitmap font, rows top-to-bottom, bit 4 = leftmost column.
+/// Letters render uppercase (the stored task keeps its case); unknown
+/// characters fall back to `?` rather than a blank, so nothing is silently
+/// dropped from view.
+fn glyph(c: char) -> [u8; 7] {
+    match c.to_ascii_uppercase() {
+        'A' => [0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
+        'B' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110],
+        'C' => [0b01110, 0b10001, 0b10000, 0b10000, 0b10000, 0b10001, 0b01110],
+        'D' => [0b11110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b11110],
+        'E' => [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111],
+        'F' => [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000],
+        'G' => [0b01110, 0b10001, 0b10000, 0b10111, 0b10001, 0b10001, 0b01111],
+        'H' => [0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
+        'I' => [0b01110, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
+        'J' => [0b00111, 0b00001, 0b00001, 0b00001, 0b00001, 0b10001, 0b01110],
+        'K' => [0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001],
+        'L' => [0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111],
+        'M' => [0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001],
+        'N' => [0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001],
+        'O' => [0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
+        'P' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000],
+        'Q' => [0b01110, 0b10001, 0b10001, 0b10001, 0b10101, 0b10010, 0b01101],
+        'R' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001],
+        'S' => [0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110],
+        'T' => [0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100],
+        'U' => [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
+        'V' => [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100],
+        'W' => [0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b11011, 0b10001],
+        'X' => [0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b01010, 0b10001],
+        'Y' => [0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100],
+        'Z' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111],
+        '0' => [0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110],
+        '1' => [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
+        '2' => [0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111],
+        '3' => [0b01110, 0b10001, 0b00001, 0b00110, 0b00001, 0b10001, 0b01110],
+        '4' => [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010],
+        '5' => [0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110],
+        '6' => [0b01110, 0b10000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110],
+        '7' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000],
+        '8' => [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110],
+        '9' => [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00001, 0b01110],
+        '!' => [0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00000, 0b00100],
+        '@' => [0b01110, 0b10001, 0b10111, 0b10101, 0b10110, 0b10000, 0b01110],
+        '#' => [0b01010, 0b01010, 0b11111, 0b01010, 0b11111, 0b01010, 0b01010],
+        '$' => [0b00100, 0b01111, 0b10100, 0b01110, 0b00101, 0b11110, 0b00100],
+        '%' => [0b11001, 0b11010, 0b00010, 0b00100, 0b01000, 0b01011, 0b10011],
+        '^' => [0b00100, 0b01010, 0b10001, 0b00000, 0b00000, 0b00000, 0b00000],
+        '&' => [0b01100, 0b10010, 0b10100, 0b01000, 0b10101, 0b10010, 0b01101],
+        '*' => [0b00100, 0b10101, 0b01110, 0b11111, 0b01110, 0b10101, 0b00100],
+        '(' => [0b00010, 0b00100, 0b01000, 0b01000, 0b01000, 0b00100, 0b00010],
+        ')' => [0b01000, 0b00100, 0b00010, 0b00010, 0b00010, 0b00100, 0b01000],
+        '-' => [0b00000, 0b00000, 0b00000, 0b01110, 0b00000, 0b00000, 0b00000],
+        '_' => [0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b11111],
+        '=' => [0b00000, 0b00000, 0b11111, 0b00000, 0b11111, 0b00000, 0b00000],
+        '+' => [0b00000, 0b00100, 0b00100, 0b01110, 0b00100, 0b00100, 0b00000],
+        '[' => [0b01110, 0b01000, 0b01000, 0b01000, 0b01000, 0b01000, 0b01110],
+        ']' => [0b01110, 0b00010, 0b00010, 0b00010, 0b00010, 0b00010, 0b01110],
+        '{' => [0b00110, 0b01000, 0b01000, 0b11100, 0b01000, 0b01000, 0b00110],
+        '}' => [0b01100, 0b00010, 0b00010, 0b00111, 0b00010, 0b00010, 0b01100],
+        '|' => [0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100],
+        ';' => [0b00000, 0b00100, 0b00000, 0b00000, 0b01100, 0b01100, 0b00100],
+        ':' => [0b00000, 0b00100, 0b00000, 0b00000, 0b00000, 0b00100, 0b00000],
+        '\'' => [0b00100, 0b00100, 0b01000, 0b00000, 0b00000, 0b00000, 0b00000],
+        '"' => [0b01010, 0b01010, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000],
+        ',' => [0b00000, 0b00000, 0b00000, 0b00000, 0b01100, 0b01100, 0b00100],
+        '.' => [0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b01100, 0b01100],
+        '/' => [0b00001, 0b00010, 0b00010, 0b00100, 0b01000, 0b01000, 0b10000],
+        '<' => [0b00010, 0b00100, 0b01000, 0b10000, 0b01000, 0b00100, 0b00010],
+        '>' => [0b01000, 0b00100, 0b00010, 0b00001, 0b00010, 0b00100, 0b01000],
+        '?' => [0b01110, 0b10001, 0b00001, 0b00110, 0b00100, 0b00000, 0b00100],
+        '`' => [0b01000, 0b01000, 0b00100, 0b00000, 0b00000, 0b00000, 0b00000],
+        '~' => [0b00000, 0b00000, 0b01001, 0b10110, 0b00000, 0b00000, 0b00000],
+        '\\' => [0b10000, 0b10000, 0b01000, 0b00100, 0b00010, 0b00010, 0b00001],
+        _ => [0b01110, 0b10001, 0b00001, 0b00110, 0b00100, 0b00000, 0b00100],
+    }
+}
+
+fn draw_glyph(px: &mut [u8], rows: [u8; 7], x0: i32, y0: i32, color: [u8; 3]) {
+    for (row, bits) in rows.iter().enumerate() {
+        for col in 0..5 {
+            if bits & (1 << (4 - col)) != 0 {
+                fill_rect(
+                    px,
+                    x0 + col * GLYPH_SCALE,
+                    y0 + row as i32 * GLYPH_SCALE,
+                    GLYPH_SCALE,
+                    GLYPH_SCALE,
+                    color,
+                );
+            }
+        }
+    }
+}
+
+/// The popover's theme colours, resolved once at summon.
+#[derive(Debug, Clone, Copy, Default)]
+struct PopoverColors {
     bg: [u8; 3],
     accent: [u8; 3],
     muted: [u8; 3],
+    fg: [u8; 3],
+}
+
+fn draw_popover(
+    px: &mut [u8],
+    selected: usize,
+    task: &str,
+    editing: bool,
+    colors: PopoverColors,
 ) {
+    let PopoverColors { bg, accent, muted, fg } = colors;
     fill_rect(px, 0, 0, POP_W, POP_H, bg);
     fill_rect(px, SEG_X0, 8, POP_W - 2 * SEG_X0, 10, accent);
     for i in 0..MODES.len() {
         let x = SEG_X0 + i as i32 * (SEG_W + SEG_GAP);
         fill_rect(px, x, SEG_Y, SEG_W, SEG_H, if i == selected { accent } else { muted });
     }
-    // Task bar: muted track, accent fill growing per character; while
-    // editing, the fill is accent and the track's remainder stays muted.
+    // Task bar: muted track with the task's glyphs in the theme foreground;
+    // the visible window is the tail (newest text, where the cursor is).
+    // While editing, an accent block sits after the last character.
     let track_w = POP_W - 2 * TASK_X0;
     fill_rect(px, TASK_X0, TASK_Y, track_w, TASK_H, muted);
-    let filled = ((task_len as i32) * TASK_CHAR_W).min(track_w);
-    if filled > 0 {
-        let _ = editing;
-        fill_rect(px, TASK_X0, TASK_Y, filled, TASK_H, accent);
+    let chars: Vec<char> = task.chars().collect();
+    let visible = (track_w / TASK_CHAR_W) as usize;
+    let start = chars.len().saturating_sub(visible);
+    for (i, ch) in chars[start..].iter().enumerate() {
+        let x = TASK_X0 + i as i32 * TASK_CHAR_W;
+        draw_glyph(px, glyph(*ch), x, TASK_Y + 1, fg);
+    }
+    if editing {
+        let cx = TASK_X0 + (chars.len() - start) as i32 * TASK_CHAR_W;
+        if cx + 5 * GLYPH_SCALE <= TASK_X0 + track_w {
+            fill_rect(px, cx, TASK_Y + 1, 5 * GLYPH_SCALE, 7 * GLYPH_SCALE, accent);
+        }
     }
 }
 
@@ -730,11 +844,9 @@ fn redraw_popover(state: &mut State) -> Result<(), String> {
         draw_popover(
             &mut mmap,
             state.selected,
-            state.task.chars().count(),
+            &state.task.clone(),
             state.editing,
-            state.pop_bg,
-            state.pop_accent,
-            state.pop_muted,
+            state.pop_colors,
         );
     }
     // Re-attach on every redraw: a damage+commit without attach presents
@@ -784,9 +896,12 @@ pub fn run_popover(hold: Option<Duration>) -> Result<(PopoverOutcome, Option<Str
     let mut queue = conn.new_event_queue();
     let qh = queue.handle();
     let mut state = State {
-        pop_bg: theme_color("background").unwrap_or(DEFAULT_BG),
-        pop_accent: theme_accent().unwrap_or(DEFAULT_COLOR),
-        pop_muted: theme_color("muted").unwrap_or(DEFAULT_MUTED),
+        pop_colors: PopoverColors {
+            bg: theme_color("background").unwrap_or(DEFAULT_BG),
+            accent: theme_accent().unwrap_or(DEFAULT_COLOR),
+            muted: theme_color("muted").unwrap_or(DEFAULT_MUTED),
+            fg: theme_color("foreground").unwrap_or(DEFAULT_FG),
+        },
         ..Default::default()
     };
     let display = conn.display();
@@ -836,7 +951,7 @@ pub fn run_popover(hold: Option<Duration>) -> Result<(PopoverOutcome, Option<Str
     {
         let mut mmap = unsafe { MmapMut::map_mut(&file) }
             .map_err(|e| format!("cannot mmap the popover's shm file: {e}"))?;
-        draw_popover(&mut mmap, 0, 0, false, state.pop_bg, state.pop_accent, state.pop_muted);
+        draw_popover(&mut mmap, 0, "", false, state.pop_colors);
     }
     let fd = file
         .as_fd()
@@ -1101,22 +1216,29 @@ mod tests {
         let bg = [0x10, 0x10, 0x10];
         let accent = [0xaa, 0xbb, 0xcc];
         let muted = [0x33, 0x33, 0x33];
+        let fg = [0xf0, 0xf0, 0xf0];
         let mut px = vec![0u8; (POP_W * POP_H * 4) as usize];
         let at = |px: &[u8], x: i32, y: i32| {
             let i = (y * POP_W + x) as usize * 4;
             [px[i + 2], px[i + 1], px[i]]
         };
-        draw_popover(&mut px, 1, 0, false, bg, accent, muted);
+        let colors = PopoverColors { bg, accent, muted, fg };
+        draw_popover(&mut px, 1, "", false, colors);
         let seg = |i: i32| at(&px, SEG_X0 + i * (SEG_W + SEG_GAP) + SEG_W / 2, SEG_Y + SEG_H / 2);
         assert_eq!(seg(0), muted);
         assert_eq!(seg(1), accent);
         assert_eq!(seg(2), muted);
         assert_eq!(at(&px, 2, 2), bg);
-        // Task bar: empty is all muted; two characters fill 12px of accent.
+        // Task bar: empty is all muted. "hi" renders H's stem in fg, and
+        // the editing cursor block sits after the last character.
         assert_eq!(at(&px, TASK_X0 + 2, TASK_Y + 2), muted);
-        draw_popover(&mut px, 1, 2, true, bg, accent, muted);
-        assert_eq!(at(&px, TASK_X0 + 2, TASK_Y + 2), accent);
-        assert_eq!(at(&px, TASK_X0 + TASK_CHAR_W * 2 + 2, TASK_Y + 2), muted);
+        draw_popover(&mut px, 1, "hi", true, colors);
+        assert_eq!(at(&px, TASK_X0, TASK_Y + 1), fg, "H stem");
+        assert_eq!(at(&px, TASK_X0 + 5, TASK_Y + 1), muted, "H counter");
+        let cx = TASK_X0 + 2 * TASK_CHAR_W;
+        assert_eq!(at(&px, cx + 5, TASK_Y + 8), accent, "editing cursor");
+        draw_popover(&mut px, 1, "hi", false, colors);
+        assert_eq!(at(&px, cx + 5, TASK_Y + 8), muted, "no cursor when not editing");
     }
 
     #[test]

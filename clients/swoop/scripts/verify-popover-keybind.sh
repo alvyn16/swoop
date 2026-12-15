@@ -83,6 +83,19 @@ want_pixel() { # x y r g b
   done
   return 1
 }
+# Poll until the red channel at ($1,$2) is within [$3,$4].
+want_band() { # x y lo hi
+  local px=$1 py=$2 lo=$3 hi=$4 pr pg pb
+  for _ in $(seq 1 40); do
+    grim -s 1 -t ppm - > "$DIR/shot.ppm" 2>/dev/null
+    read -r pr pg pb <<< "$(pixel "$DIR/shot.ppm" "$px" "$py")"
+    if [ "${pr:-0}" -ge "$lo" ] && [ "${pr:-99}" -le "$hi" ]; then
+      return 0
+    fi
+    sleep 0.1
+  done
+  return 1
+}
 key() { hyprctl dispatch "hl.dsp.send_shortcut({mods=\"\", key=\"$1\"})" >/dev/null 2>&1; }
 summon_pid() { pgrep -f "swoop --summon-popover.*127.0.0.1:$PORT" | head -1; }
 cleanup() {
@@ -102,7 +115,7 @@ USER_PREV=$(active_addr)
 [ -n "$USER_PREV" ] || { echo "ABORT: nothing has focus; not acting blind"; exit 2; }
 
 # Theme colours for the task-bar pixel asserts (optional).
-ACCENT=""; MUTED=""
+ACCENT=""; MUTED=""; FG=""
 for f in "${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/current/theme/colors.toml" "$HOME/.config/omarchy/current/theme/colors.toml"; do
   [ -f "$f" ] || continue
   eval "$(python3 - "$f" <<'PY'
@@ -115,6 +128,7 @@ def rgb(h):
     return " ".join(str(int(h[i:i + 2], 16)) for i in (0, 2, 4)) if h else ""
 print(f'ACCENT="{rgb(col("accent"))}"')
 print(f'MUTED="{rgb(col("muted"))}"')
+print(f'FG="{rgb(col("foreground"))}"')
 PY
 )"
   [ -n "$ACCENT" ] && break
@@ -174,22 +188,42 @@ else
 fi
 
 echo "== 2. type a task in the field, pick background, confirm: session acts on the summon window"
-if [ -n "$ACCENT" ] && [ -n "$RECT" ]; then
+# Re-read the rect now that the fade-in has settled (the first listing can
+# catch the surface mid-animation, offset from its resting place).
+RECT=$(layer_rect)
+[ -n "$RECT" ] && set -- $RECT && LX=$1 && LY=$2
+if [ -n "$FG" ] && [ -n "$RECT" ]; then
+  # Glyph geometry (overlay.rs): first cell at layer+(8,107), 2px per glyph
+  # pixel; 'p' (from typed 'p') renders as 'P' with its stem in column 0.
+  # Bands, not hex equality: Hyprland's output colour transform shifts pure
+  # white (255 renders ~179 here) while greys near the accent stay exact.
   set -- $MUTED
-  want_pixel $((LX + 10)) $((LY + 114)) "$1" "$2" "$3" \
-    && echo "  PASS  task bar empty (muted) before typing" \
+  want_band $((LX + 8)) $((LY + 107)) $(($1 * 4 / 5)) $(($1 * 11 / 10)) \
+    && echo "  PASS  task bar empty (muted track) before typing" \
     || { echo "  FAIL  task bar not muted-empty at start"; FAIL=1; }
 fi
 key Tab
 for ch in p i n g space g a t e; do key $ch; sleep 0.05; done
 sleep 0.4
-if [ -n "$ACCENT" ] && [ -n "$RECT" ]; then
+if [ -n "$FG" ] && [ -n "$RECT" ]; then
+  set -- $FG
+  want_band $((LX + 8)) $((LY + 107)) $(($1 * 62 / 100)) 255 \
+    && echo "  PASS  typed glyphs render (P stem in theme foreground)" \
+    || { echo "  FAIL  no glyph stem after typing"; FAIL=1; }
+  # Editing cursor block after the 9 typed characters: x = 8 + 9*12 + 5.
   set -- $ACCENT
-  want_pixel $((LX + 10)) $((LY + 114)) "$1" "$2" "$3" \
-    && echo "  PASS  task bar fills with accent as characters are typed" \
-    || { echo "  FAIL  task bar did not fill after typing"; FAIL=1; }
+  want_band $((LX + 121)) $((LY + 114)) $(($1 - 14)) $(($1 + 14)) \
+    && echo "  PASS  editing cursor block sits after the text (accent)" \
+    || { echo "  FAIL  no editing cursor after the text"; FAIL=1; }
 fi
 key Tab
+sleep 0.3
+if [ -n "$MUTED" ] && [ -n "$RECT" ]; then
+  set -- $MUTED
+  want_band $((LX + 121)) $((LY + 114)) $(($1 * 4 / 5)) $(($1 * 11 / 10)) \
+    && echo "  PASS  cursor gone after leaving edit mode (track again)" \
+    || { echo "  FAIL  cursor still drawn after Tab"; FAIL=1; }
+fi
 key 2
 sleep 0.3
 key Return

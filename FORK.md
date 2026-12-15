@@ -97,7 +97,7 @@ run real local STT. Both additive, both upstreamable the same way.
 | 2 | Capture polish: change-gated, multi-monitor, Private mode | Private mode per window + change-gating (heartbeat instead of re-sent JPEGs) + multi-monitor display ordering — **done** (virtual second output live proof; physical second displays use the same path) |
 | 3 | Act: shortcuts, text, stop key | `hl.dsp.send_shortcut` reaches the target window; shifted text types; one stop key kills a session — **done**, 42 tests, live end-to-end with a scripted brain |
 | 3b | Accessibility: AT-SPI element actions | `press #N`, `type #N` and `focus #N` act on the bound app's elements without pointer or focus — **done**, live end-to-end on a GTK4 window; coordinate clicks are drive-mode only (blocker recorded below) |
-| 4 | Overlay: companion + popover + mode switch | companion tracks the session; popover switches mode, takes a typed task, hands focus back, and is summoned by keybind at launch — **started**: all proven live (66 tests); glyph rendering in the task bar (length bar today) still open |
+| 4 | Overlay: companion + popover + mode switch | companion tracks the session; popover switches mode, takes a typed task (5x7 glyphs rendered), hands focus back, and is summoned by keybind at launch — **started**: all proven live (67 tests) |
 | 5 | Voice: PTT keybind, mic -> brain, local STT | "scroll down" by voice, no key on the model — **started**: one-shot voice + press/release split (`voice-start`/`voice-stop`, Hyprland bind pair) proven live (62 tests); a human-dictated live phrase (user speaks the keybind) still to be done by the user |
 | 6 | Safety pass + packaging | irreversible-action gate verified; installable — **both started**: packaging staging-proven (system install/AUR still open); safety gate re-verified live (confirm-deny + hard-deny, `verify-safety.sh`) |
 
@@ -130,6 +130,13 @@ run real local STT. Both additive, both upstreamable the same way.
   toplevel's elements were placed at its own origin — field/button at
   screen 778,36/778,78 in the window at 768,26, and 778,455/778,497 in the one
   at 768,445. Matching is per toplevel, not per app.
+- Task-bar glyphs: a hand-encoded 5x7 bitmap font at 2x in the theme
+  foreground, tail-windowed, with a static accent cursor while editing.
+  Verified visually (ASCII-art screenshot of "HI HO 42" reads correctly)
+  and by pixel bands in `verify-popover-keybind.sh`. One colour note:
+  Hyprland's output transform shifts pure white 255 -> ~179 in grim
+  captures on this display while mid greys render exact, so pixel asserts
+  use bands between rendered levels, not hex equality.
 - Live popover-task + keybind proof (`scripts/verify-popover-keybind.sh`):
   a runtime-registered `SUPER+SHIFT+P` bind (listed in `hyprctl binds`,
   removed after) whose command summons `swoop --summon-popover` over the
